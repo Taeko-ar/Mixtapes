@@ -153,6 +153,17 @@ pub fn enable_gpu_rendering() {
     }
 }
 
+/// Skip GLib's proxy lookup on Windows. Its automatic detection held every
+/// souphttpsrc connection for about 3 s, so songs started late and a crossfade
+/// lost that much of its overlap.
+// ponytail: streams ignore a Windows proxy. Set GIO_USE_PROXY_RESOLVER to bring the lookup back.
+pub fn skip_proxy_lookup() {
+    #[cfg(windows)]
+    if std::env::var_os("GIO_USE_PROXY_RESOLVER").is_none() {
+        set_crt_env("GIO_USE_PROXY_RESOLVER", std::ffi::OsStr::new("dummy"));
+    }
+}
+
 /// Sets a variable in both environments a Windows process has. Pango and
 /// fontconfig read the C runtime's copy through getenv, which set_var
 /// (SetEnvironmentVariableW) leaves untouched.

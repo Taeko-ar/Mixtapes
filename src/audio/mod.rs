@@ -30,6 +30,12 @@ const SPECTRUM_BANDS: u32 = 128;
 const SPECTRUM_THRESHOLD_DB: i32 = -80;
 const SPECTRUM_INTERVAL_NS: u64 = 33_000_000;
 const FADE_STEP: Duration = Duration::from_millis(20);
+/// How much of a stream to hold ahead of playback. YouTube deliveries can stop
+/// for several seconds, and the default (2 s) ran dry. Nothing waits for it to fill.
+const STREAM_BUFFER: gst::ClockTime = gst::ClockTime::from_seconds(30);
+/// Seconds without data before souphttpsrc drops the connection and opens another.
+/// Its default of 15 s used up half of STREAM_BUFFER on a dead connection.
+const HTTP_TIMEOUT_SECS: u32 = 5;
 
 #[derive(Debug)]
 pub enum AudioCommand {
@@ -294,6 +300,7 @@ fn set_download_buffering(playbin: &gst::Element, uri: &str) {
 impl Engine {
     fn make_deck(shared: &Arc<Shared>, control: &Sender<AudioEvent>, index: usize) -> anyhow::Result<Deck> {
         let playbin = gst::ElementFactory::make("playbin").name(format!("player{index}")).build()?;
+        playbin.set_property("buffer-duration", STREAM_BUFFER.nseconds() as i64);
 
         // Audio only: clear the video flag so no window ever pops up.
         let flags = playbin.property_value("flags");
@@ -349,7 +356,9 @@ impl Engine {
             let shared = shared.clone();
             playbin.connect("source-setup", false, move |values| {
                 if let Ok(source) = values[1].get::<gst::Element>() {
+                    set_http_timeout(&source);
                     apply_http_auth(&source, shared.http_auth.lock().unwrap().as_ref());
+                    request_range_from_start(&source);
                 }
                 None
             });
@@ -824,6 +833,13 @@ fn cubic_volume(playbin: &gst::Element) -> f64 {
         .unwrap_or_else(|| playbin.property::<f64>("volume"))
 }
 
+/// Replace a dead connection before the buffer runs out.
+fn set_http_timeout(source: &gst::Element) {
+    if source.factory().is_some_and(|f| f.name() == "souphttpsrc") {
+        source.set_property("timeout", HTTP_TIMEOUT_SECS);
+    }
+}
+
 /// Only HTTP sources carry these properties; filesrc has none of them.
 fn apply_http_auth(source: &gst::Element, auth: Option<&HttpAuth>) {
     let Some(auth) = auth else { return };
@@ -843,6 +859,30 @@ fn apply_http_auth(source: &gst::Element, auth: Option<&HttpAuth>) {
     }
 }
 
+/// googlevideo throttles a request without a Range header to about the
+/// stream's own bitrate, often below it, while `Range: bytes=0-` comes back
+/// at full speed (#193). souphttpsrc leaves the header off at offset 0 unless
+/// a stop is set, so queue a byte seek with an open-ended stop before the
+/// source starts. Later seeks from the demuxer replace it as usual.
+fn request_range_from_start(source: &gst::Element) {
+    if source.factory().is_none_or(|f| f.name() != "souphttpsrc") {
+        return;
+    }
+    let location = source.property::<Option<String>>("location").unwrap_or_default();
+    if !is_throttled_without_range(&location) {
+        return;
+    }
+    let seek = gst::event::Seek::new(1.0, gst::SeekFlags::empty(), gst::SeekType::Set, gst::format::Bytes::ZERO, gst::SeekType::Set, gst::format::Bytes::from_u64(1 << 62));
+    if !source.send_event(seek) {
+        tracing::debug!("source refused the ranged first request");
+    }
+}
+
+/// A googlevideo media URL. HLS playlists and segments are left alone.
+fn is_throttled_without_range(uri: &str) -> bool {
+    !is_live_uri(uri) && uri.split('?').next().is_some_and(|path| path.contains(".googlevideo.com/videoplayback"))
+}
+
 /// A pipeline time as minutes and seconds, or unknown.
 fn clock(time: Option<gst::ClockTime>) -> String {
     match time {
@@ -858,9 +898,32 @@ fn clock(time: Option<gst::ClockTime>) -> String {
 mod tests {
     use super::*;
 
+    /// set_property panics on a wrong type, so this also covers the casts.
+    #[test]
+    fn streams_get_a_long_buffer_and_a_short_timeout() {
+        gst::init().unwrap();
+        let (control, _events) = async_channel::unbounded();
+        let (telemetry, _frames) = async_channel::bounded(1);
+        let engine = Engine::build(control, telemetry, glib::MainLoop::new(None, false), glib::MainContext::new()).unwrap();
+        for deck in &engine.decks {
+            assert_eq!(deck.playbin.property::<i64>("buffer-duration"), 30_000_000_000);
+        }
+        let Ok(source) = gst::ElementFactory::make("souphttpsrc").build() else { return };
+        set_http_timeout(&source);
+        assert_eq!(source.property::<u32>("timeout"), 5);
+    }
+
     /// A sink that has played once carries the device it landed on and
     /// connects there explicitly from then on, which is what kept playback on
     /// the speakers after headphones were plugged in.
+    #[test]
+    fn only_googlevideo_media_asks_for_a_range() {
+        assert!(is_throttled_without_range("https://rr4---sn-x.googlevideo.com/videoplayback?expire=1&mime=audio%2Fwebm"));
+        assert!(!is_throttled_without_range("https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/index.m3u8"));
+        assert!(!is_throttled_without_range("https://example.com/song.ogg?u=googlevideo.com/videoplayback"));
+        assert!(!is_throttled_without_range("file:///home/me/Music/song.opus"));
+    }
+
     #[test]
     fn only_picture_and_video_decoders_are_left_out() {
         assert!(decodes_pictures("Codec/Decoder/Video/Hardware"), "nvjpegdec and nvh264dec");

@@ -14,7 +14,21 @@ use crate::ui::context::UiContext;
 use crate::ui::cover::CoverImage;
 use crate::ui::like_button::LikeButton;
 
-const THUMB_SIZE: i32 = 56;
+const THUMB_SIZE: i32 = 40;
+/// Column widths shared by the rows and the header above them, so they line up.
+const NUM_WIDTH: i32 = 32;
+const ALBUM_WIDTH: i32 = 220;
+const DATE_WIDTH: i32 = 120;
+const TIME_WIDTH: i32 = 48;
+/// Room the overlaid like button takes at the end of the row.
+const LIKE_ROOM: i32 = 44;
+
+/// Which optional columns the page shows. Title and time always show.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Columns {
+    pub album: bool,
+    pub date: bool,
+}
 
 /// What a row asks its page for. Weak so rows never keep a page alive.
 pub trait TrackRowHost {
@@ -25,6 +39,86 @@ pub trait TrackRowHost {
     fn row_menu(&self, row: &Rc<TrackRow>, x: f64, y: f64);
     fn is_album_view(&self) -> bool;
     fn page_cover(&self) -> Option<String>;
+    fn columns(&self) -> Columns;
+    /// When the track was added to the playlist, in epoch seconds.
+    fn added_at(&self, video_id: &str) -> Option<i64>;
+}
+
+/// A label locked to `width`: its natural width no longer follows the text.
+fn column_label(width: i32, xalign: f32, classes: &[&str]) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .width_request(width)
+        .width_chars(1)
+        .max_width_chars(1)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(xalign)
+        .valign(gtk::Align::Center)
+        .can_target(false)
+        .build();
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+/// "Mar 12, 2023". YouTube's added value has been seen in seconds; larger
+/// magnitudes are read as milli- or microseconds.
+pub fn format_added(value: i64) -> String {
+    let secs = match value {
+        v if v > 100_000_000_000_000 => v / 1_000_000,
+        v if v > 100_000_000_000 => v / 1_000,
+        v => v,
+    };
+    glib::DateTime::from_unix_local(secs)
+        .and_then(|d| d.format("%b %-d, %Y"))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// The "# Title Album Date added Time" row above the tracks.
+pub struct ColumnHeader {
+    root: gtk::Box,
+    album: gtk::Label,
+    date: gtk::Label,
+}
+
+impl ColumnHeader {
+    pub fn new() -> Self {
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .css_classes(["track-columns"])
+            .build();
+        let num = column_label(NUM_WIDTH, 0.5, &["dim-label", "caption"]);
+        num.set_label("#");
+        root.append(&num);
+        let title = gtk::Label::builder().label("Title").xalign(0.0).hexpand(true).css_classes(["dim-label", "caption"]).build();
+        root.append(&title);
+        let album = column_label(ALBUM_WIDTH, 0.0, &["dim-label", "caption"]);
+        album.set_label("Album");
+        root.append(&album);
+        let date = column_label(DATE_WIDTH, 0.0, &["dim-label", "caption"]);
+        date.set_label("Date added");
+        root.append(&date);
+        let clock = gtk::Image::builder()
+            .icon_name("preferences-system-time-symbolic")
+            .width_request(TIME_WIDTH)
+            .halign(gtk::Align::End)
+            .margin_end(LIKE_ROOM)
+            .css_classes(["dim-label"])
+            .build();
+        root.append(&clock);
+        Self { root, album, date }
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    pub fn set_columns(&self, columns: Columns) {
+        self.album.set_visible(columns.album);
+        self.date.set_visible(columns.date);
+    }
 }
 
 pub struct TrackRow {
@@ -37,6 +131,8 @@ pub struct TrackRow {
     title_box: gtk::Box,
     subtitle: gtk::Label,
     duration: gtk::Label,
+    album: gtk::Label,
+    added: gtk::Label,
     like: Rc<LikeButton>,
     check: RefCell<Option<gtk::CheckButton>>,
     check_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -111,10 +207,19 @@ impl TrackRow {
         vbox.append(&subtitle);
         inner.append(&vbox);
 
+        let album = column_label(ALBUM_WIDTH, 0.0, &["dim-label", "caption"]);
+        album.set_visible(false);
+        inner.append(&album);
+        let added = column_label(DATE_WIDTH, 0.0, &["dim-label", "caption"]);
+        added.set_visible(false);
+        inner.append(&added);
+
         let duration = gtk::Label::builder()
-            .css_classes(["caption"])
+            .css_classes(["caption", "dim-label", "numeric"])
             .valign(gtk::Align::Center)
-            .margin_end(44)
+            .width_request(TIME_WIDTH)
+            .xalign(1.0)
+            .margin_end(LIKE_ROOM)
             .can_target(false)
             .build();
         inner.append(&duration);
@@ -137,6 +242,8 @@ impl TrackRow {
             title_box,
             subtitle,
             duration,
+            album,
+            added,
             like,
             check: RefCell::new(None),
             check_handler: RefCell::new(None),
@@ -224,8 +331,10 @@ impl TrackRow {
             .valign(gtk::Align::Center)
             .halign(gtk::Align::Center)
             .build();
-        self.inner
-            .insert_child_after(&label, Some(self.img.widget()));
+        label.set_width_request(NUM_WIDTH);
+        // After the check box when there is one, else first.
+        let check = self.check.borrow().clone();
+        self.inner.insert_child_after(&label, check.as_ref());
         self.track_num.replace(Some(label.clone()));
         label
     }
@@ -377,15 +486,13 @@ impl TrackRow {
         self.subtitle.set_label(&track.artist);
 
         let thumb_url = track.thumb.clone().or_else(|| host.page_cover());
+        // The number shows on every row; albums drop the cover, it is the page's.
+        let num = self.ensure_track_num();
+        num.set_label(&position.max(1).to_string());
+        num.set_visible(!multi);
         if host.is_album_view() {
-            let num = self.ensure_track_num();
-            num.set_label(&position.max(1).to_string());
-            num.set_visible(true);
             self.img.widget().set_visible(false);
         } else {
-            if let Some(num) = self.track_num.borrow().as_ref() {
-                num.set_visible(false);
-            }
             self.img.widget().set_visible(true);
             // A downloaded track carries its own cover, which is what offline
             // rows render. Extraction only happens for files this app did not
@@ -403,6 +510,8 @@ impl TrackRow {
             .unwrap_or_default();
         self.duration.set_label(&dur_text);
         self.duration.set_visible(!dur_text.is_empty() && !multi);
+        self.album.set_label(track.album.as_ref().map(|a| a.name.as_str()).unwrap_or(""));
+        self.apply_columns(host.columns(), host.added_at(&video_id));
 
         if track.is_explicit {
             self.ensure_explicit().set_visible(true);
@@ -444,6 +553,13 @@ impl TrackRow {
                     });
             self.state_handler.replace(Some(id));
         }
+    }
+
+    /// Show or hide the album and date columns, the date given in epoch seconds.
+    pub fn apply_columns(&self, columns: Columns, added: Option<i64>) {
+        self.album.set_visible(columns.album);
+        self.added.set_visible(columns.date);
+        self.added.set_label(&added.map(format_added).unwrap_or_default());
     }
 
     /// Port of _unbind_list_item.
@@ -505,6 +621,9 @@ impl TrackRow {
         self.like.widget().set_visible(has_id && !multi);
         let has_dur = !self.duration.label().is_empty();
         self.duration.set_visible(has_dur && !multi);
+        if let Some(num) = self.track_num.borrow().as_ref() {
+            num.set_visible(!multi);
+        }
     }
 
     pub fn set_check_active(&self, active: bool) {

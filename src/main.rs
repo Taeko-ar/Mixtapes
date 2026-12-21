@@ -79,6 +79,7 @@ fn main() -> glib::ExitCode {
     bootstrap::prefer_bundled_programs();
     bootstrap::use_bundled_fonts();
     bootstrap::enable_gpu_rendering();
+    bootstrap::skip_proxy_lookup();
     bootstrap::set_app_user_model_id();
     bootstrap::register_link_scheme();
 

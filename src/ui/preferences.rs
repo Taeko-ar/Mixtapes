@@ -628,7 +628,7 @@ fn appearance_group(win: &Rc<MainWindow>, ctx: &Rc<App>) -> adw::PreferencesGrou
 fn layout_group(win: &Rc<MainWindow>, ctx: &Rc<App>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Layout").build();
 
-    let sidebar_row = switch_row("Queue on the Right", "Place the queue sidebar on the right edge of the window", pref_str(ctx, "sidebar_position", "left") == "right");
+    let sidebar_row = switch_row("Queue on the Right", "Place the queue sidebar on the right edge of the window", pref_str(ctx, "sidebar_position", "right") == "right");
     {
         let ctx = ctx.clone();
         let win = Rc::downgrade(win);

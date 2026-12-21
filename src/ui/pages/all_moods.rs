@@ -21,7 +21,7 @@ impl AllMoodsPage {
         crate::ui::suppress_hover_while_scrolling(&scrolled);
 
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).margin_top(24).margin_bottom(24).margin_start(24).margin_end(24).build();
-        content.append(&gtk::Label::builder().label(display_title(title)).css_classes(["title-1"]).halign(gtk::Align::Start).margin_bottom(16).build());
+        content.append(&gtk::Label::builder().label(display_title(title)).css_classes(["hero-title", "hero-title-m"]).halign(gtk::Align::Start).margin_bottom(16).build());
 
         let list = gtk::ListBox::builder().css_classes(["boxed-list", "songs-list"]).selection_mode(gtk::SelectionMode::None).build();
         let mut rows = Vec::new();

@@ -21,6 +21,10 @@ use crate::ui::widgets::add_to_playlist::AddToPlaylistPopover;
 /// Side of a row's cover, a little under the 40px of a playlist row: the sidebar is narrow.
 const COVER_SIZE: i32 = 36;
 
+/// How far from the list's edge a drag starts to scroll it, and its top speed in pixels a second.
+const DRAG_SCROLL_ZONE: f64 = 56.0;
+const DRAG_SCROLL_MAX: f64 = 600.0;
+
 pub struct QueuePanel {
     root: gtk::Box,
     controls_start: gtk::WindowControls,
@@ -31,6 +35,9 @@ pub struct QueuePanel {
     player: Rc<Player>,
     ctx: Rc<UiContext>,
     scrolled: gtk::ScrolledWindow,
+    /// Pixels a second the list runs by itself while a drag sits at its edge.
+    drag_scroll: Cell<f64>,
+    drag_scroll_ticking: Cell<bool>,
     /// The round arrow button, up while the playing row is scrolled out of sight.
     jump_revealer: gtk::Revealer,
     jump_icon: gtk::Image,
@@ -184,6 +191,8 @@ impl QueuePanel {
             player: player.clone(),
             ctx,
             scrolled,
+            drag_scroll: Cell::new(0.0),
+            drag_scroll_ticking: Cell::new(false),
             jump_revealer,
             jump_icon,
             following: Cell::new(true),
@@ -207,6 +216,7 @@ impl QueuePanel {
                     panel.centre_current(true);
                 }
             });
+            panel.wire_drag_scroll();
             let adj = panel.scrolled.vadjustment();
             let weak = Rc::downgrade(&panel);
             adj.connect_value_changed(move |_| {
@@ -237,6 +247,8 @@ impl QueuePanel {
                 let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                     return;
                 };
+                // A focused cell that gets removed sent the list back to the top.
+                item.set_focusable(false);
                 if let Some(panel) = weak.upgrade() {
                     item.set_child(Some(&panel.build_row(item)));
                 }
@@ -329,6 +341,65 @@ impl QueuePanel {
                 panel.centre_current(animate);
             }
             glib::ControlFlow::Break
+        });
+    }
+
+    /// Scroll while a dragged row sits near the list's top or bottom edge. GTK's list
+    /// does this on its own, but never stops when the drag ends outside the list.
+    fn wire_drag_scroll(self: &Rc<Self>) {
+        let controllers = self.list.observe_controllers();
+        let built_in: Vec<gtk::DropControllerMotion> = (0..controllers.n_items()).filter_map(|i| controllers.item(i).and_downcast()).collect();
+        for controller in built_in {
+            self.list.remove_controller(&controller);
+        }
+        let motion = gtk::DropControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |_, _, y| {
+            if let Some(panel) = weak.upgrade() {
+                panel.set_drag_scroll(drag_scroll_speed(y, f64::from(panel.scrolled.height())));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.drag_scroll.set(0.0);
+            }
+        });
+        self.scrolled.add_controller(motion);
+    }
+
+    fn set_drag_scroll(self: &Rc<Self>, speed: f64) {
+        self.drag_scroll.set(speed);
+        if speed == 0.0 || self.drag_scroll_ticking.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let last = Cell::new(None::<i64>);
+        self.list.add_tick_callback(move |_, clock| {
+            let Some(panel) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let speed = panel.drag_scroll.get();
+            if speed == 0.0 {
+                panel.drag_scroll_ticking.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let now = clock.frame_time();
+            if let Some(before) = last.replace(Some(now)) {
+                let adj = panel.scrolled.vadjustment();
+                adj.set_value(adj.value() + speed * (now - before) as f64 / 1_000_000.0);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Keep the list where it was for the next frames. The row a menu hung off is gone
+    /// with the menu, and the list must not move while focus finds a new home.
+    fn hold_scroll(self: &Rc<Self>, value: f64) {
+        let adj = self.scrolled.vadjustment();
+        let frames = Cell::new(0);
+        self.list.add_tick_callback(move |_, _| {
+            adj.set_value(value);
+            frames.set(frames.get() + 1);
+            if frames.get() < 3 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
         });
     }
 
@@ -588,13 +659,19 @@ impl QueuePanel {
                 let player = self.player.clone();
                 let ctx = self.ctx.clone();
                 let row = row.clone();
+                let panel = Rc::downgrade(self);
                 Rc::new(move |x: f64, y: f64| {
                     let Some(entry) = entry_of() else { return };
                     let index = entry.index() as usize;
                     let remove = {
                         let player = player.clone();
+                        let panel = panel.clone();
+                        let scrolled_to = panel.upgrade().map(|p| p.scrolled.vadjustment().value());
                         MenuAction::new("Remove from Queue", Section::Remove, move || {
-                            player.remove_from_queue(index)
+                            player.remove_from_queue(index);
+                            if let (Some(panel), Some(value)) = (panel.upgrade(), scrolled_to) {
+                                panel.hold_scroll(value);
+                            }
                         })
                     };
                     let opts = SongMenuOptions {
@@ -620,7 +697,7 @@ impl QueuePanel {
             row.add_controller(long);
         }
 
-        // Drag the handle, drop on another row to reorder.
+        // Drag the handle, drop on the upper or lower half of another row to reorder.
         {
             let source = gtk::DragSource::builder()
                 .actions(gdk::DragAction::MOVE)
@@ -635,12 +712,33 @@ impl QueuePanel {
                 let paintable = gtk::WidgetPaintable::new(Some(&row_for_icon));
                 source.set_icon(Some(&paintable), 0, 0);
             });
+            let panel = Rc::downgrade(self);
+            source.connect_drag_end(move |_, _, _| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.drag_scroll.set(0.0);
+                }
+            });
             handle.add_controller(source);
 
             let target = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
             let entry_for_drop = entry_of.clone();
             let player = self.player.clone();
-            target.connect_drop(move |_, value, _, _| {
+            let row_for_mark = row.clone();
+            target.connect_motion(move |_, _, y| {
+                let below = y >= f64::from(row_for_mark.height()) / 2.0;
+                row_for_mark.remove_css_class(if below { "drop-above" } else { "drop-below" });
+                row_for_mark.add_css_class(if below { "drop-below" } else { "drop-above" });
+                gdk::DragAction::MOVE
+            });
+            let row_for_mark = row.clone();
+            target.connect_leave(move |_| {
+                row_for_mark.remove_css_class("drop-above");
+                row_for_mark.remove_css_class("drop-below");
+            });
+            let row_for_drop = row.clone();
+            target.connect_drop(move |_, value, _, y| {
+                row_for_drop.remove_css_class("drop-above");
+                row_for_drop.remove_css_class("drop-below");
                 let Ok(text) = value.get::<String>() else {
                     return false;
                 };
@@ -650,10 +748,9 @@ impl QueuePanel {
                 let Some(entry) = entry_for_drop() else {
                     return false;
                 };
-                let to = entry.index() as usize;
-                if from != to {
-                    player.move_queue_item(from, to);
-                }
+                // The lower half of a row means after it.
+                let below = y >= f64::from(row_for_drop.height()) / 2.0;
+                player.move_queue_item(from, entry.index() as usize + usize::from(below));
                 true
             });
             row.add_controller(target);
@@ -667,6 +764,21 @@ impl QueuePanel {
     /// Port of _do_add_all_to_playlist: every queued track into the chosen playlist.
     fn add_all_to_playlist(self: &Rc<Self>, playlist_id: &str) {
         crate::ui::playlist_ops::add_tracks(&self.ctx, self.root.upcast_ref(), playlist_id.to_owned(), self.player.queue_tracks());
+    }
+}
+
+/// How fast a drag at height `y` scrolls a list `height` tall, up is negative.
+/// Nothing away from the edges, faster the closer the pointer gets.
+fn drag_scroll_speed(y: f64, height: f64) -> f64 {
+    let zone = DRAG_SCROLL_ZONE.min(height / 3.0);
+    if zone <= 0.0 {
+        0.0
+    } else if y < zone {
+        -DRAG_SCROLL_MAX * (1.0 - y.max(0.0) / zone)
+    } else if y > height - zone {
+        DRAG_SCROLL_MAX * (1.0 - (height - y).max(0.0) / zone)
+    } else {
+        0.0
     }
 }
 
@@ -684,6 +796,15 @@ fn queue_summary(tracks: u32, seconds: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_scrolls_only_near_the_edges() {
+        use super::drag_scroll_speed as speed;
+        assert_eq!(speed(300.0, 600.0), 0.0);
+        assert!(speed(0.0, 600.0) < speed(20.0, 600.0) && speed(20.0, 600.0) < 0.0);
+        assert!(speed(600.0, 600.0) > speed(580.0, 600.0) && speed(580.0, 600.0) > 0.0);
+        assert_eq!(speed(10.0, 0.0), 0.0);
+    }
 
     #[test]
     fn the_caption_drops_the_time_when_no_track_has_a_length() {

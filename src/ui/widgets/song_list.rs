@@ -9,7 +9,7 @@ use crate::model::{ItemKind, MediaItem};
 use crate::ui::context::UiContext;
 use crate::ui::cover::CoverImage;
 
-pub const SONG_THUMB_SIZE: i32 = 56;
+pub const SONG_THUMB_SIZE: i32 = 40;
 const LABEL_NATURAL_MAX_CHARS: i32 = 12;
 
 /// Icon and detail text under a title. `include_kind_word` prepends "Song", "Album" and so on.

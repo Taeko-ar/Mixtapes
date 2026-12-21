@@ -43,16 +43,23 @@ struct LateCallbacks {
 pub struct PlayerBar {
     root: gtk::Box,
     content_box: gtk::Box,
-    controls_box: gtk::Box,
     scale: gtk::Scale,
     timings: gtk::Label,
+    duration_label: gtk::Label,
+    sections: gtk::Box,
+    left_box: gtk::Box,
+    meta_box: gtk::Box,
+    transport_row: gtk::Box,
+    progress_row: gtk::Box,
+    right_box: gtk::Box,
     prev_btn: gtk::Button,
     play_btn: gtk::Button,
     play_stack: gtk::Stack,
     play_icon: gtk::Image,
     next_btn: gtk::Button,
     volume_container: gtk::Box,
-    playback_box: gtk::Box,
+    shuffle_btn: gtk::ToggleButton,
+    repeat_btn: gtk::Button,
     volume_btn: gtk::Button,
     volume_scale: gtk::Scale,
     queue_btn: gtk::ToggleButton,
@@ -88,7 +95,6 @@ impl PlayerBar {
             .css_classes(["player-scale"])
             .build();
         scale.set_range(0.0, 100.0);
-        root.append(&scale);
 
         let content_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -99,6 +105,47 @@ impl PlayerBar {
             .margin_end(12)
             .build();
         root.append(&content_box);
+
+        // Spotify layout: three equal sections. Track on the left, transport
+        // over the seek bar in the middle, queue and volume on the right.
+        let sections = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .homogeneous(true)
+            .hexpand(true)
+            .spacing(12)
+            .build();
+        content_box.append(&sections);
+        let left_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .hexpand(true)
+            .build();
+        let center_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .valign(gtk::Align::Center)
+            .build();
+        let transport_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        let progress_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        center_col.append(&transport_row);
+        center_col.append(&progress_row);
+        let right_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Center)
+            .build();
+        sections.append(&left_box);
+        sections.append(&center_col);
+        sections.append(&right_box);
 
         // Cover, click opens the album.
         let cover = CoverImage::new(net, 48);
@@ -112,7 +159,7 @@ impl PlayerBar {
             .has_frame(false)
             .child(&cover_wrapper)
             .build();
-        content_box.append(&cover_btn);
+        left_box.append(&cover_btn);
 
         // Title marquee plus one link button per artist.
         let meta_box = gtk::Box::builder()
@@ -131,24 +178,30 @@ impl PlayerBar {
             .build();
         meta_box.append(title.widget());
         meta_box.append(&artists_box);
-        content_box.append(&meta_box);
-
-        // Transport controls.
-        let controls_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk::Align::Center)
-            .build();
+        left_box.append(&meta_box);
 
         let timings = gtk::Label::builder()
-            .label("0:00 / 0:00")
-            .css_classes(["caption", "numeric"])
+            .label("0:00")
+            .css_classes(["caption", "numeric", "dim-label"])
             .valign(gtk::Align::Center)
+            .width_chars(5)
+            .xalign(1.0)
             .build();
-        controls_box.append(&timings);
+        let duration_label = gtk::Label::builder()
+            .label("0:00")
+            .css_classes(["caption", "numeric", "dim-label"])
+            .valign(gtk::Align::Center)
+            .width_chars(5)
+            .xalign(0.0)
+            .build();
+        scale.add_css_class("inline");
+        scale.set_valign(gtk::Align::Center);
+        progress_row.append(&timings);
+        progress_row.append(&scale);
+        progress_row.append(&duration_label);
 
         let prev_btn = flat_button("media-skip-backward-symbolic", "Previous");
-        controls_box.append(&prev_btn);
+        transport_row.append(&prev_btn);
 
         let play_stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -160,15 +213,15 @@ impl PlayerBar {
         spinner.set_size_request(16, 16);
         play_stack.add_named(&spinner, Some("spinner"));
         let play_btn = gtk::Button::builder()
-            .css_classes(["circular"])
+            .css_classes(["circular", "player-play"])
             .valign(gtk::Align::Center)
             .child(&play_stack)
             .tooltip_text("Play")
             .build();
-        controls_box.append(&play_btn);
+        transport_row.append(&play_btn);
 
         let next_btn = flat_button("media-skip-forward-symbolic", "Next");
-        controls_box.append(&next_btn);
+        transport_row.append(&next_btn);
 
         // Volume: button plus a slider that slides out on hover.
         let volume_btn = flat_button("audio-volume-high-symbolic", "Mute");
@@ -178,30 +231,13 @@ impl PlayerBar {
             .build();
         volume_scale.set_range(0.0, 1.0);
         volume_scale.set_value(1.0);
-        let volume_revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideRight)
-            .transition_duration(250)
-            .child(&volume_scale)
-            .build();
+        volume_scale.set_width_request(100);
         let volume_container = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .valign(gtk::Align::Center)
             .build();
         volume_container.append(&volume_btn);
-        volume_container.append(&volume_revealer);
-        let hover = gtk::EventControllerMotion::new();
-        hover.connect_enter(glib::clone!(
-            #[weak]
-            volume_revealer,
-            move |_, _, _| volume_revealer.set_reveal_child(true)
-        ));
-        hover.connect_leave(glib::clone!(
-            #[weak]
-            volume_revealer,
-            move |_| volume_revealer.set_reveal_child(false)
-        ));
-        volume_container.add_controller(hover);
-        controls_box.append(&volume_container);
+        volume_container.append(&volume_scale);
 
         let state = player.state();
         let shuffle_btn = gtk::ToggleButton::builder()
@@ -274,16 +310,15 @@ impl PlayerBar {
                 player.set_repeat(next);
             });
         }
-        let playback_box = gtk::Box::builder().valign(gtk::Align::Center).build();
-        playback_box.append(&shuffle_btn);
-        playback_box.append(&repeat_btn);
-        controls_box.append(&playback_box);
+        transport_row.prepend(&shuffle_btn);
+        transport_row.append(&repeat_btn);
 
-        // Like sits before the queue toggle, the order the expanded player uses.
+        // Like follows the track, as in Spotify.
         let like = LikeButton::new(player.clone());
         like.widget().remove_css_class("circular");
         like.widget().set_visible(false);
-        controls_box.append(like.widget());
+        like.widget().set_valign(gtk::Align::Center);
+        left_box.append(like.widget());
 
         let queue_btn = gtk::ToggleButton::builder()
             .icon_name("music-queue-symbolic")
@@ -291,7 +326,8 @@ impl PlayerBar {
             .valign(gtk::Align::Center)
             .tooltip_text("Toggle Queue")
             .build();
-        controls_box.append(&queue_btn);
+        right_box.append(&queue_btn);
+        right_box.append(&volume_container);
 
         // Overflow popover receives controls the responsive tick folds away.
         let overflow_box = gtk::Box::builder()
@@ -311,26 +347,31 @@ impl PlayerBar {
             .visible(false)
             .build();
         overflow_btn.set_popover(Some(&overflow_popover));
-        controls_box.append(&overflow_btn);
+        right_box.append(&overflow_btn);
 
         let expand_btn = flat_button("go-up-symbolic", "Expand player");
-        controls_box.append(&expand_btn);
-
-        content_box.append(&controls_box);
+        right_box.append(&expand_btn);
 
         let bar = Rc::new(Self {
             root,
             content_box,
-            controls_box,
             scale,
             timings,
+            duration_label,
+            sections,
+            left_box,
+            meta_box,
+            transport_row,
+            progress_row,
+            right_box,
             prev_btn,
             play_btn,
             play_stack,
             play_icon,
             next_btn,
             volume_container,
-            playback_box,
+            shuffle_btn,
+            repeat_btn,
             volume_btn,
             volume_scale,
             queue_btn,
@@ -433,10 +474,22 @@ impl PlayerBar {
         }
     }
 
-    /// Mobile layout: only cover, meta, play and like stay inline.
+    /// Mobile layout: the seek bar runs along the top edge and only cover,
+    /// meta, like, shuffle, play and repeat stay inline.
     pub fn set_compact(&self, compact: bool) {
         self.compact.set(compact);
         self.last_responsive_width.set(-1);
+        if let Some(parent) = self.scale.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&self.scale);
+        }
+        if compact {
+            self.root.prepend(&self.scale);
+        } else {
+            self.progress_row.insert_child_after(&self.scale, Some(&self.timings));
+        }
+        self.progress_row.set_visible(!compact);
+        self.sections.set_homogeneous(!compact);
+        self.right_box.set_visible(!compact);
         if compact {
             for control in self.responsive_order() {
                 self.set_control_location(&control, true);
@@ -444,9 +497,11 @@ impl PlayerBar {
             self.overflow_btn.set_visible(false);
             self.root.add_css_class("compact");
             self.scale.add_css_class("compact");
+            self.scale.remove_css_class("inline");
         } else {
             self.root.remove_css_class("compact");
             self.scale.remove_css_class("compact");
+            self.scale.add_css_class("inline");
             self.like
                 .widget()
                 .set_visible(!self.state().video_id().is_empty());
@@ -467,7 +522,7 @@ impl PlayerBar {
         self.content_box.set_margin_top(margin);
         self.content_box.set_margin_bottom(margin);
         self.content_box.set_spacing(margin);
-        self.controls_box.set_spacing(margin);
+        self.left_box.set_spacing(margin);
     }
 
     fn state(&self) -> &PlayerState {
@@ -635,7 +690,8 @@ impl PlayerBar {
         self.scale.set_sensitive(scale_sensitive);
         if status == PlaybackStatus::Loading {
             self.scale.set_value(0.0);
-            self.timings.set_label("0:00 / 0:00");
+            self.timings.set_label("0:00");
+            self.duration_label.set_label("0:00");
         }
         self.refresh_position();
     }
@@ -656,15 +712,13 @@ impl PlayerBar {
             self.scale.set_range(0.0, 1.0);
             self.scale.set_value(0.0);
             self.timings.set_label("LIVE");
+            self.duration_label.set_label("");
             return;
         }
         self.scale.set_range(0.0, duration.max(1.0));
         self.scale.set_value(position.min(duration.max(1.0)));
-        self.timings.set_label(&format!(
-            "{} / {}",
-            format_time(position),
-            format_time(duration)
-        ));
+        self.timings.set_label(&format_time(position));
+        self.duration_label.set_label(&format_time(duration));
     }
 
     fn refresh_volume(&self) {
@@ -847,11 +901,7 @@ impl PlayerBar {
         }
         self.last_seek.set(Some(Instant::now()));
         self.player.seek(seconds);
-        self.timings.set_label(&format!(
-            "{} / {}",
-            format_time(seconds),
-            format_time(self.state().duration())
-        ));
+        self.timings.set_label(&format_time(seconds));
     }
 
     /// Mouse wheel over the seek bar nudges by two seconds, applied once the wheel settles.
@@ -881,11 +931,28 @@ impl PlayerBar {
     /// Canonical order of the controls that fold into the overflow popover.
     fn responsive_order(&self) -> Vec<gtk::Widget> {
         vec![
-            self.volume_container.clone().upcast(),
-            self.playback_box.clone().upcast(),
+            self.shuffle_btn.clone().upcast(),
+            self.repeat_btn.clone().upcast(),
             self.like.widget().clone().upcast(),
             self.queue_btn.clone().upcast(),
+            self.volume_container.clone().upcast(),
         ]
+    }
+
+    /// Where a folded control goes back to, and the siblings it follows, nearest
+    /// first. No sibling in place means it goes first.
+    fn home_of(&self, control: &gtk::Widget) -> (gtk::Box, Vec<gtk::Widget>) {
+        if control == self.repeat_btn.upcast_ref::<gtk::Widget>() {
+            (self.transport_row.clone(), vec![self.next_btn.clone().upcast()])
+        } else if control == self.shuffle_btn.upcast_ref::<gtk::Widget>() {
+            (self.transport_row.clone(), vec![])
+        } else if control == self.like.widget().upcast_ref::<gtk::Widget>() {
+            (self.left_box.clone(), vec![self.meta_box.clone().upcast()])
+        } else if control == self.volume_container.upcast_ref::<gtk::Widget>() {
+            (self.right_box.clone(), vec![self.queue_btn.clone().upcast()])
+        } else {
+            (self.right_box.clone(), vec![])
+        }
     }
 
     /// Fold like, then queue, then volume into the popover as the bar narrows.
@@ -899,11 +966,13 @@ impl PlayerBar {
         }
         self.last_responsive_width.set(width);
 
-        let candidates: [(gtk::Widget, bool); 4] = [
-            (self.playback_box.clone().upcast(), width >= 800),
-            (self.like.widget().clone().upcast(), width >= 720),
-            (self.queue_btn.clone().upcast(), width >= 640),
-            (self.volume_container.clone().upcast(), width >= 560),
+        // Three equal sections: each third needs room for its widest content.
+        let candidates: [(gtk::Widget, bool); 5] = [
+            (self.shuffle_btn.clone().upcast(), width >= 760),
+            (self.repeat_btn.clone().upcast(), width >= 760),
+            (self.like.widget().clone().upcast(), width >= 700),
+            (self.volume_container.clone().upcast(), width >= 680),
+            (self.queue_btn.clone().upcast(), width >= 560),
         ];
         let mut overflow: Vec<gtk::Widget> = candidates
             .iter()
@@ -920,25 +989,15 @@ impl PlayerBar {
         self.overflow_btn.set_visible(!overflow.is_empty());
     }
 
-    fn inline_anchor_for(&self, control: &gtk::Widget) -> gtk::Widget {
-        let order = self.responsive_order();
-        let idx = order.iter().position(|w| w == control).unwrap_or(0);
-        for prev in order[..idx].iter().rev() {
-            if prev.parent().as_ref() == Some(self.controls_box.upcast_ref()) {
-                return prev.clone();
-            }
-        }
-        self.next_btn.clone().upcast()
-    }
-
     fn set_control_location(&self, control: &gtk::Widget, inline: bool) {
+        let (home, after) = self.home_of(control);
         let parent = control.parent();
         if inline && parent.as_ref() == Some(self.overflow_box.upcast_ref()) {
             self.overflow_box.remove(control);
-            self.controls_box
-                .insert_child_after(control, Some(&self.inline_anchor_for(control)));
-        } else if !inline && parent.as_ref() == Some(self.controls_box.upcast_ref()) {
-            self.controls_box.remove(control);
+            let anchor = after.into_iter().find(|w| w.parent().as_ref() == Some(home.upcast_ref()));
+            home.insert_child_after(control, anchor.as_ref());
+        } else if !inline && parent.as_ref() == Some(home.upcast_ref()) {
+            home.remove(control);
             self.overflow_box.append(control);
         }
     }

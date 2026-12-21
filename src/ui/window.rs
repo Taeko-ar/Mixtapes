@@ -54,6 +54,10 @@ pub struct MainWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
     split_view: adw::OverlaySplitView,
+    lib_split: adw::OverlaySplitView,
+    lib_header: adw::HeaderBar,
+    /// Whether the library pane showed before the cover view opened.
+    lib_before_cover: Cell<Option<bool>>,
     bottom_sheet: adw::BottomSheet,
     /// The browser with the desktop player view as a sheet over it.
     main_stack: SheetStack,
@@ -130,6 +134,11 @@ impl MainWindow {
         let title_widget = adw::WindowTitle::new(APP_NAME, "");
 
         let header_bar = adw::HeaderBar::new();
+        let lib_toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Your Library")
+            .build();
+        header_bar.pack_start(&lib_toggle);
         let back_btn = gtk::Button::builder()
             .icon_name("go-previous-symbolic")
             .visible(false)
@@ -217,6 +226,31 @@ impl MainWindow {
             .visible(false)
             .build();
 
+        // -- library sidebar on the left, Spotify's "Your Library" -------
+        let lib_header = adw::HeaderBar::builder()
+            .show_end_title_buttons(false)
+            .title_widget(&gtk::Label::builder().label("Your Library").css_classes(["heading"]).build())
+            .build();
+        let lib_view = adw::ToolbarView::new();
+        lib_view.add_top_bar(&lib_header);
+        lib_view.set_content(Some(&library.sidebar()));
+        let lib_split = adw::OverlaySplitView::builder()
+            .min_sidebar_width(220.0)
+            .max_sidebar_width(320.0)
+            .sidebar_width_fraction(0.22)
+            .show_sidebar(true)
+            .enable_show_gesture(false)
+            .enable_hide_gesture(false)
+            .sidebar_position(gtk::PackType::Start)
+            .build();
+        lib_split.set_sidebar(Some(&lib_view));
+        lib_split.set_content(Some(&root_content_view));
+        lib_split
+            .bind_property("show-sidebar", &lib_toggle, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+
         // -- split view with the queue sidebar ---------------------------
         let split_view = adw::OverlaySplitView::builder()
             .min_sidebar_width(250.0)
@@ -229,16 +263,19 @@ impl MainWindow {
         let queue_panel = QueuePanel::new(ui.clone());
         queue_panel.widget().add_css_class("sidebar");
         split_view.set_sidebar(Some(queue_panel.widget()));
-        split_view.set_content(Some(&root_content_view));
+        split_view.set_content(Some(&lib_split));
+        // The player bar spans the whole window under both sidebars, as in Spotify.
+        let outer_view = adw::ToolbarView::new();
+        outer_view.set_content(Some(&split_view));
 
         // -- bottom sheet hosting the expanded player on phones ----------
         let bottom_sheet = adw::BottomSheet::builder()
             .show_drag_handle(true)
             .open(false)
-            .content(&split_view)
+            .content(&outer_view)
             .build();
         bottom_sheet
-            .bind_property("bottom-bar-height", &split_view, "margin-bottom")
+            .bind_property("bottom-bar-height", &outer_view, "margin-bottom")
             .sync_create()
             .build();
         let sheet_bottom_bar = gtk::Box::builder()
@@ -305,7 +342,7 @@ impl MainWindow {
         // the cover view toggled, and frames of 116 to 230 ms instead of 33.
         let player_bar_slot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).height_request(1).build();
         player_bar_slot.append(&player_bar_revealer);
-        root_content_view.add_bottom_bar(&player_bar_slot);
+        outer_view.add_bottom_bar(&player_bar_slot);
         root_content_view.add_bottom_bar(&view_switcher_bar);
 
         toast_overlay.set_child(Some(&bottom_sheet));
@@ -318,6 +355,9 @@ impl MainWindow {
             window,
             toast_overlay,
             split_view,
+            lib_split,
+            lib_header,
+            lib_before_cover: Cell::new(None),
             bottom_sheet,
             main_stack,
             view_stack,
@@ -864,6 +904,13 @@ impl MainWindow {
             if let Some(w) = weak.upgrade() {
                 // A drag opens and closes the sheet too, so the chevron follows from here.
                 w.player_bar.set_expanded(open);
+                // The cover pane needs the width: the library pane steps aside while it shows.
+                if open {
+                    w.lib_before_cover.set(Some(w.lib_split.shows_sidebar()));
+                    w.lib_split.set_show_sidebar(false);
+                } else if let Some(shown) = w.lib_before_cover.take() {
+                    w.lib_split.set_show_sidebar(shown);
+                }
                 w.sync_player_bar_visibility();
                 w.update_back_button();
             }
@@ -1645,12 +1692,18 @@ impl MainWindow {
             let cover_view = self.cover_view.clone();
             let header_bar = header_bar.clone();
             let queue_panel = self.queue_panel.clone();
+            let (lib_split, lib_header) = (self.lib_split.clone(), self.lib_header.clone());
             let sync = move |split_view: &adw::OverlaySplitView| {
                 player_bar.set_queue_active(split_view.shows_sidebar());
                 cover_view.set_queue_active(split_view.shows_sidebar());
-                apply_window_controls_position(split_view, &header_bar, &queue_panel);
+                apply_window_controls_position(split_view, &lib_split, &header_bar, &lib_header, &queue_panel);
             };
             sync(&self.split_view);
+            // The library pane takes the leading controls when it is the outer left pane.
+            for notify in ["show-sidebar", "collapsed"] {
+                let (sync, queue_split) = (sync.clone(), self.split_view.clone());
+                self.lib_split.connect_notify_local(Some(notify), move |_, _| sync(&queue_split));
+            }
             let sync2 = sync.clone();
             let sync3 = sync.clone();
             self.split_view.connect_sidebar_position_notify(move |sv| sync3(sv));
@@ -1804,6 +1857,8 @@ impl MainWindow {
             adw::LengthUnit::Px,
         ));
         collapse.add_setter(&self.split_view, "collapsed", Some(&true.to_value()));
+        collapse.add_setter(&self.lib_split, "collapsed", Some(&true.to_value()));
+        collapse.add_setter(&self.lib_split, "show-sidebar", Some(&false.to_value()));
         self.window.add_breakpoint(collapse);
 
         let mobile = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
@@ -2396,8 +2451,10 @@ impl AvatarProfile {
             let url = photo.clone();
             let net = net.clone();
             let weak = Rc::downgrade(profile);
+            // Covers load at twice their size. A denser screen, such as a phone at 2.75x, needs more for a sharp photo.
+            let target = AVATAR_LARGE * (profile.large.scale_factor().max(2) as u32) / 2;
             glib::spawn_future_local(async move {
-                let texture = load_texture(&net, &url, Some(AVATAR_LARGE)).await;
+                let texture = load_texture(&net, &url, Some(target)).await;
                 let Some(profile) = weak.upgrade() else {
                     return;
                 };
@@ -2532,8 +2589,8 @@ fn sidebar_position(ctx: &Rc<App>) -> gtk::PackType {
         .get("sidebar_position")
         .and_then(|v| v.as_str())
     {
-        Some("right") => gtk::PackType::End,
-        _ => gtk::PackType::Start,
+        Some("left") => gtk::PackType::Start,
+        _ => gtk::PackType::End,
     }
 }
 
@@ -2564,19 +2621,24 @@ fn start_when_frames_flow<W: IsA<gtk::Widget>>(widget: &W, start: impl Fn(&W) + 
     });
 }
 
-/// Route window controls to whichever pane owns each outer edge.
+/// Route window controls to whichever pane owns each outer edge. The queue
+/// split is the outer one, so a queue on the left sits left of the library.
 fn apply_window_controls_position(
     split_view: &adw::OverlaySplitView,
+    lib_split: &adw::OverlaySplitView,
     content_hdr: &adw::HeaderBar,
+    lib_hdr: &adw::HeaderBar,
     queue_panel: &QueuePanel,
 ) {
     let is_right = split_view.sidebar_position() == gtk::PackType::End;
     let visible = split_view.shows_sidebar() && !split_view.is_collapsed();
-    let sidebar_owns_leading = !is_right && visible;
-    let sidebar_owns_trailing = is_right && visible;
-    content_hdr.set_show_start_title_buttons(!sidebar_owns_leading);
-    content_hdr.set_show_end_title_buttons(!sidebar_owns_trailing);
-    queue_panel.set_window_controls(sidebar_owns_leading, sidebar_owns_trailing);
+    let queue_owns_leading = !is_right && visible;
+    let queue_owns_trailing = is_right && visible;
+    let lib_owns_leading = !queue_owns_leading && lib_split.shows_sidebar() && !lib_split.is_collapsed();
+    content_hdr.set_show_start_title_buttons(!queue_owns_leading && !lib_owns_leading);
+    content_hdr.set_show_end_title_buttons(!queue_owns_trailing);
+    lib_hdr.set_show_start_title_buttons(lib_owns_leading);
+    queue_panel.set_window_controls(queue_owns_leading, queue_owns_trailing);
 }
 
 // -- actions -------------------------------------------------------------

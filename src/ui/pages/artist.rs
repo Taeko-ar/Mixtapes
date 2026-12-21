@@ -3,7 +3,7 @@
 //! appearances and related artists, each with its View All or Load More.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -164,12 +164,13 @@ impl ArtistPage {
         header_grid.attach(&info_box, 0, 0, 1, 1);
         let name_label = gtk::Label::builder()
             .label("Artist Name")
-            .css_classes(["title-1", "banner-text"])
+            .css_classes(["banner-text"])
             .halign(gtk::Align::Start)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .build();
+        crate::ui::size_hero_title(&name_label);
         info_box.append(&name_label);
         let subscribers_label = gtk::Label::builder()
             .css_classes(["caption", "banner-text"])
@@ -186,13 +187,16 @@ impl ArtistPage {
             .build();
         info_box.append(&actions);
         let play_btn = gtk::Button::builder()
-            .label("Play")
-            .css_classes(["suggested-action", "pill"])
+            .icon_name("media-playback-start-symbolic")
+            .css_classes(["suggested-action", "circular", "hero-play"])
+            .valign(gtk::Align::Center)
+            .tooltip_text("Play")
             .build();
+        play_btn.set_size_request(56, 56);
         actions.append(&play_btn);
         let shuffle_btn = gtk::Button::builder()
             .icon_name("media-playlist-shuffle-symbolic")
-            .css_classes(["circular"])
+            .css_classes(["flat", "circular", "hero-icon"])
             .valign(gtk::Align::Center)
             .tooltip_text("Shuffle")
             .build();
@@ -200,7 +204,7 @@ impl ArtistPage {
         actions.append(&shuffle_btn);
         let radio_btn = gtk::Button::builder()
             .icon_name("triangular-antenna-symbolic")
-            .css_classes(["circular"])
+            .css_classes(["flat", "circular", "hero-icon"])
             .valign(gtk::Align::Center)
             .tooltip_text("Start Radio")
             .build();
@@ -208,7 +212,7 @@ impl ArtistPage {
         actions.append(&radio_btn);
         let subscribe_btn = gtk::Button::builder()
             .icon_name("non-starred-symbolic")
-            .css_classes(["circular", "flat"])
+            .css_classes(["circular", "flat", "hero-icon"])
             .valign(gtk::Align::Center)
             .tooltip_text("Subscribe")
             .build();
@@ -660,10 +664,10 @@ impl ArtistPage {
             btn_box.append(&spinner);
             let weak = Rc::downgrade(self);
             let title_c = title.to_owned();
-            let section_c = section.clone();
+            let (list_c, btn_box_c) = (list.clone(), btn_box.clone());
             load_more.connect_clicked(move |btn| {
                 if let Some(p) = weak.upgrade() {
-                    p.on_load_more_songs(&title_c, &section_c, &spinner, btn);
+                    p.on_load_more_songs(&title_c, &list_c, &btn_box_c, &spinner, btn);
                 }
             });
             section_box.append(&btn_box);
@@ -684,7 +688,7 @@ impl ArtistPage {
         if !vid.is_empty() {
             self.playing.track(&row, &vid);
         }
-        let img = CoverImage::in_context(&self.ctx, 56);
+        let img = CoverImage::in_context(&self.ctx, 40);
         img.widget().add_css_class("song-img");
         match &track.thumb {
             Some(url) => img.load(url),
@@ -868,20 +872,29 @@ impl ArtistPage {
     }
 
     /// Port of the Top Songs branch of on_load_more_clicked: more rows inline,
-    /// then the full playlist behind the shelf.
+    /// fetching the full list once the loaded ones run out. Rows join the list
+    /// in place: rebuilding the section dropped the focused button, and the
+    /// page scrolled back to the top with it.
     fn on_load_more_songs(
         self: &Rc<Self>,
         title: &str,
-        section: &SongSection,
+        list: &gtk::ListBox,
+        btn_box: &gtk::Box,
         spinner: &adw::Spinner,
         btn: &gtk::Button,
     ) {
-        let limit = self.limit_for(title, 10);
+        let limit = self.limit_for(title, 5);
+        let section = self.data.borrow().as_ref().and_then(|d| d.songs.clone());
+        let Some(section) = section else { return };
         if section.results.len() > limit {
+            let shown = limit + 20;
             self.section_limits
                 .borrow_mut()
-                .insert(title.to_owned(), limit + 20);
-            self.update_ui();
+                .insert(title.to_owned(), shown);
+            for track in section.results.iter().take(shown).skip(limit) {
+                list.append(&self.build_song_row(track));
+            }
+            btn_box.set_visible(section.results.len() > shown || section.browse_id.is_some());
             return;
         }
         let Some(browse_id) = section.browse_id.clone() else {
@@ -896,7 +909,7 @@ impl ArtistPage {
             .net
             .spawn(async move { playlists::get_playlist(&api, &browse, None).await });
         let weak = Rc::downgrade(self);
-        let (spinner, btn, title) = (spinner.clone(), btn.clone(), title.to_owned());
+        let (list, btn_box, spinner, btn, title) = (list.clone(), btn_box.clone(), spinner.clone(), btn.clone(), title.to_owned());
         glib::spawn_future_local(async move {
             let Some(page) = weak.upgrade() else { return };
             let tracks = match handle.await {
@@ -907,20 +920,29 @@ impl ArtistPage {
                 }
                 Err(_) => Vec::new(),
             };
+            spinner.set_visible(false);
+            btn.set_sensitive(true);
             if tracks.is_empty() {
-                spinner.set_visible(false);
-                btn.set_sensitive(true);
                 return;
             }
-            let count = tracks.len();
+            // The rows on screen stay where they are, the full list continues after them.
+            let shown = page.limit_for(&title, 5);
+            let mut results: Vec<Track> = section.results.iter().take(shown).cloned().collect();
+            let seen: HashSet<String> = results.iter().map(|t| t.video_id.0.clone()).collect();
+            let fresh: Vec<Track> = tracks.into_iter().filter(|t| !seen.contains(&t.video_id.0)).collect();
+            for track in &fresh {
+                list.append(&page.build_song_row(track));
+            }
+            results.extend(fresh);
+            let count = results.len();
             if let Some(data) = page.data.borrow_mut().as_mut() {
                 if let Some(songs) = data.songs.as_mut() {
-                    songs.results = tracks;
+                    songs.results = results;
                     songs.browse_id = None;
                 }
             }
             page.section_limits.borrow_mut().insert(title, count);
-            page.update_ui();
+            btn_box.set_visible(false);
         });
     }
 

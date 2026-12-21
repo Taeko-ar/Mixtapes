@@ -53,7 +53,7 @@ impl CategoryPage {
         crate::ui::suppress_hover_while_scrolling(&scrolled);
 
         let content_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(32).margin_top(24).margin_bottom(24).margin_start(16).margin_end(16).build();
-        let title_label = gtk::Label::builder().css_classes(["title-1"]).halign(gtk::Align::Start).margin_bottom(16).build();
+        let title_label = gtk::Label::builder().css_classes(["hero-title", "hero-title-m"]).halign(gtk::Align::Start).margin_bottom(16).build();
         content_box.append(&title_label);
 
         let loading_wrap = gtk::Box::builder().orientation(gtk::Orientation::Vertical).vexpand(true).valign(gtk::Align::Center).halign(gtk::Align::Center).margin_top(32).margin_bottom(32).visible(false).build();

@@ -116,6 +116,8 @@ Info, which asks the audio thread for the live pipeline state through
 `AudioCommand::Describe` and renders it in the dialog `present_stream_info`
 builds for either view.
 
+The desktop layout follows Spotify. A second AdwOverlaySplitView inside the queue's holds the library sidebar on the left: `LibraryPage::sidebar` binds the library's own section stores, so the pane fetches nothing. The queue split is the outer one, so a queue set to the left sits left of the library; `apply_window_controls_position` gives the leading window buttons to the outermost visible left pane. The player bar sits in an outer AdwToolbarView under both sidebars, in three equal sections (track, transport over the seek bar, queue and volume). Below 750 px the library pane hides and overlays when opened.
+
 Expansion follows the Python split: on desktop the main GtkStack crossfades from "browser" to the cover view and the back button dismisses it; under 500px the player bar and switcher move into AdwBottomSheet's bottom bar and the expanded player becomes the sheet, so the bar's tap and drag-up (and the sheet's own swipe) open it.
 
 ## How the UI will consume state

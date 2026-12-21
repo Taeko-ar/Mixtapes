@@ -31,6 +31,22 @@ pub mod window;
 
 use gtk::{gdk, prelude::*};
 
+/// Big page titles (playlist, album, artist). GTK cannot fit text to a
+/// width, so the size steps down with the length of the label.
+pub fn size_hero_title(label: &gtk::Label) {
+    label.add_css_class("hero-title");
+    label.connect_label_notify(|label| {
+        for class in ["hero-title-l", "hero-title-m", "hero-title-s"] {
+            label.remove_css_class(class);
+        }
+        label.add_css_class(match label.label().chars().count() {
+            0..=14 => "hero-title-l",
+            15..=32 => "hero-title-m",
+            _ => "hero-title-s",
+        });
+    });
+}
+
 /// Rules player_bar.py injected at runtime.
 const PLAYER_BAR_CSS: &str = r#"
 .player-bar {
@@ -56,6 +72,17 @@ const PLAYER_BAR_CSS: &str = r#"
 }
 .player-scale.compact {
   margin-top: -4px;
+}
+.player-scale.inline {
+  margin: 0px;
+}
+.player-scale.inline trough {
+  border-radius: 2px;
+}
+button.player-play {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0px;
 }
 .player-bar.sheet-bar .player-scale.compact {
   margin-top: 0px;

@@ -368,6 +368,29 @@ impl Queue {
         }
     }
 
+    /// Bring in the songs of `source` the queue lacks, such as ones added to its playlist since it started.
+    /// Each lands after the song it follows in `source`, or first when nothing precedes it. Returns how many came in.
+    pub fn add_missing(&mut self, source: &[Track]) -> usize {
+        let mut added = 0;
+        let mut anchor: Option<&VideoId> = None;
+        for track in source {
+            if self.tracks.iter().any(|t| t.video_id == track.video_id) {
+                anchor = Some(&track.video_id);
+                continue;
+            }
+            let after = |list: &[Track]| anchor.and_then(|a| list.iter().position(|t| &t.video_id == a)).map_or(0, |i| i + 1);
+            let (at, original_at) = (after(&self.tracks), after(&self.original).min(self.original.len()));
+            self.tracks.insert(at, track.clone());
+            self.original.insert(original_at, track.clone());
+            if let Some(current) = self.current.filter(|&c| at <= c) {
+                self.current = Some(current + 1);
+            }
+            anchor = Some(&track.video_id);
+            added += 1;
+        }
+        added
+    }
+
     /// Append tracks the radio fetched. Under shuffle they mix into what is
     /// still ahead, never into what already played. What plays does not change;
     /// a caller that wants to start there jumps afterwards.
@@ -427,10 +450,11 @@ impl Queue {
         }
     }
 
-    /// Drag-and-drop reorder. Returns whether anything moved; the playing
-    /// track keeps playing and its index follows it.
+    /// Drag-and-drop reorder: `to` is the row to land in front of, the queue's length
+    /// for the very end. Returns whether anything moved; the playing track keeps
+    /// playing and its index follows it.
     pub fn move_item(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
+        if from >= self.tracks.len() || to > self.tracks.len() || from == to || from + 1 == to {
             return false;
         }
         let item = self.tracks.remove(from);
@@ -621,6 +645,16 @@ mod tests {
     }
 
     #[test]
+    fn songs_missing_from_the_queue_slot_in_after_their_neighbors() {
+        let mut q = queue(&["a", "b", "c"], 1);
+        let source: Vec<Track> = ["new-first", "a", "b", "new-mid", "c", "new-last"].iter().map(|id| track(id)).collect();
+        assert_eq!(q.add_missing(&source), 3);
+        assert_eq!(ids(&q), ["new-first", "a", "b", "new-mid", "c", "new-last"]);
+        assert_eq!(q.current_track().map(|t| t.video_id.0.clone()), Some("b".into()), "what plays stays put");
+        assert_eq!(q.add_missing(&source), 0, "a second pass adds nothing");
+    }
+
+    #[test]
     fn advance_walks_forward_then_stops() {
         let mut q = queue(&["a", "b"], 0);
         assert_eq!(q.advance(), Step::Load(1));
@@ -751,6 +785,18 @@ mod tests {
         assert_eq!(q.current(), Some(1), "the playing track kept playing");
         assert!(!q.move_item(0, 0));
         assert!(!q.move_item(9, 0));
+    }
+
+    #[test]
+    fn a_row_moves_one_place_down_and_all_the_way_to_the_end() {
+        let mut q = queue(&["a", "b", "c"], 0);
+        assert!(!q.move_item(0, 1), "in front of the next row is where it already is");
+        assert!(q.move_item(0, 2));
+        assert_eq!(ids(&q), ["b", "a", "c"]);
+        assert!(q.move_item(1, 3));
+        assert_eq!(ids(&q), ["b", "c", "a"]);
+        assert_eq!(q.current(), Some(2));
+        assert!(!q.move_item(0, 4));
     }
 
     #[test]

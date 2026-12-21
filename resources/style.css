@@ -205,9 +205,14 @@ listboxrow.song-row-wrapper {
 }
 
 box.song-row, .song-row-button {
-  border-radius: 12px;
-  min-height: 56px;
+  border-radius: 6px;
+  min-height: 40px;
   padding: 8px;
+}
+
+/* libadwaita pads grid children; rows sit flush like a table. */
+gridview.playlist-view > child {
+  padding: 0;
 }
 
 list,
@@ -326,20 +331,24 @@ tooltip.background box label {
   color: #ffffff;
 }
 
-picture.song-img, .song-img, label.song-index {
-  min-width: 56px;
-  min-height: 56px;
-  border-radius: 8px;
+picture.song-img, .song-img {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 4px;
+}
+
+label.song-index {
+  min-height: 40px;
 }
 
 .compact box.song-row, .compact .song-row-button {
-  min-height: 44px;
+  min-height: 40px;
   padding: 6px;
 }
 
-.compact picture.song-img, .compact .song-img, .compact label.song-index {
-  min-width: 44px;
-  min-height: 44px;
+.compact picture.song-img, .compact .song-img {
+  min-width: 40px;
+  min-height: 40px;
 }
 
 .song-download-icon {
@@ -671,6 +680,11 @@ window > windowhandle,
    that's what makes the lyrics column look like a darker block in our
    cover-tinted view. Wipe it (and the separator) so the lyrics blend
    into the same cover-derived background as the rest of the view. */
+.lyrics-split > dimming,
+.lyrics-split > shadow,
+.lyrics-split > outline,
+.lyrics-split > .overlay-pane,
+.lyrics-split > .overlay-pane > .background,
 .lyrics-split > .sidebar-pane,
 .lyrics-split > .sidebar-pane > .background,
 .lyrics-split > .content-pane,
@@ -822,6 +836,11 @@ window > windowhandle,
     color: @destructive_color;
 }
 
+/* A state set while a page opens, shown without the button's fade. */
+.no-transition {
+  transition: none;
+}
+
 /* Mobile player bars, nudged past the transport row's baseline the way
    .cover-visualizer does on the desktop cover view. The drawn band is
    pinned to the bottom of the controls overlay, so the shift is what puts
@@ -867,6 +886,14 @@ gridview.playlist-view > child,
 .queue-cover > image {
   transition: filter 150ms ease;
 }
+.queue-row.drop-above {
+  box-shadow: inset 0 2px @accent_color;
+}
+
+.queue-row.drop-below {
+  box-shadow: inset 0 -2px @accent_color;
+}
+
 .queue-row:hover .queue-cover > image,
 .queue-row.playing .queue-cover > image {
   filter: brightness(0.55);
@@ -907,4 +934,46 @@ button.view-all {
 }
 button.view-all image {
   -gtk-icon-size: 12px;
+}
+
+/* Playlist and album header, Spotify-style: kind, big title, action row. */
+.hero-kind {
+  font-size: 0.85em;
+  font-weight: 600;
+}
+.hero-title {
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+.hero-title-l { font-size: 64px; }
+.hero-title-m { font-size: 44px; }
+.hero-title-s { font-size: 30px; }
+.compact .hero-title-l { font-size: 34px; }
+.compact .hero-title-m { font-size: 28px; }
+.compact .hero-title-s { font-size: 22px; }
+
+button.hero-play {
+  min-width: 56px;
+  min-height: 56px;
+  padding: 0;
+}
+button.hero-play image {
+  -gtk-icon-size: 24px;
+}
+button.hero-icon image {
+  -gtk-icon-size: 22px;
+}
+
+/* Column titles above the track rows. Side padding matches .song-row-button. */
+.track-columns {
+  padding: 0 8px 8px 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid alpha(currentColor, 0.1);
+}
+
+/* Library sidebar: Playlists / Albums / Artists chips above one list. */
+.library-chip {
+  min-height: 26px;
+  padding: 2px 12px;
+  font-size: 0.9em;
 }

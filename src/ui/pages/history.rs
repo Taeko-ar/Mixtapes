@@ -68,7 +68,7 @@ impl HistoryPage {
         crate::ui::suppress_hover_while_scrolling(&scrolled);
 
         let content_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).margin_top(24).margin_bottom(24).margin_start(24).margin_end(24).build();
-        content_box.append(&gtk::Label::builder().label("Listening History").css_classes(["title-1"]).halign(gtk::Align::Start).build());
+        content_box.append(&gtk::Label::builder().label("Listening History").css_classes(["hero-title", "hero-title-m"]).halign(gtk::Align::Start).build());
 
         let sections_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).build();
         content_box.append(&sections_box);

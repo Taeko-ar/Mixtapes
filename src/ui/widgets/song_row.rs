@@ -15,7 +15,7 @@ use crate::ui::cover::CoverImage;
 use crate::ui::like_button::LikeButton;
 use crate::ui::widgets::song_list::{kind_subtitle, kind_subtitle_text, search_subtitle};
 
-const THUMB_SIZE: i32 = 56;
+const THUMB_SIZE: i32 = 40;
 const CLICK_SLOP: f64 = 10.0;
 const ANIMATION_STEP: Duration = Duration::from_millis(350);
 

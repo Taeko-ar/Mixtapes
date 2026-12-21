@@ -446,10 +446,10 @@ impl LibraryPage {
             return;
         }
         // Until the network answers, the library as it last loaded says what is saved.
+        // A session still being checked counts too, or an album opened then waits on the whole library (#158).
         let caches = self.ctx.net.caches();
-        if caches.library_ids().is_none() && self.ctx.player.state().authenticated() {
-            let empty = Vec::new();
-            caches.set_library_ids(crate::net::playlists::library_ids_of(saved.get("playlists").unwrap_or(&empty), saved.get("albums").unwrap_or(&empty)));
+        if caches.library_ids().is_none() && self.ctx.net.client().auth_state().has_session() {
+            caches.set_library_ids(saved_library_ids(&saved));
         }
         let targets = [&self.sections[0], &self.sections[1], &self.sections[2], &self.upload_sections[0], &self.upload_sections[1]];
         for (section, label) in targets.into_iter().zip(LIBRARY_LABELS) {
@@ -639,6 +639,60 @@ impl LibraryPage {
         }
     }
 
+    /// The library as a left pane, like Spotify's: chips pick Playlists,
+    /// Albums or Artists, and one list shows that section. It binds the same
+    /// stores as the page, so nothing is fetched twice.
+    pub fn sidebar(self: &Rc<Self>) -> gtk::Box {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["library-sidebar"]).build();
+        let chips = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).margin_start(12).margin_end(12).margin_top(6).margin_bottom(6).build();
+        let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).selection_mode(gtk::SelectionMode::None).build();
+        let scrolled = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&list).build();
+        let shown = Rc::new(Cell::new(0usize));
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (index, label) in ["Playlists", "Albums", "Artists"].into_iter().enumerate() {
+            let chip = gtk::ToggleButton::builder().label(label).css_classes(["pill", "library-chip"]).build();
+            match &first {
+                Some(f) => chip.set_group(Some(f)),
+                None => {
+                    chip.set_active(true);
+                    first = Some(chip.clone());
+                }
+            }
+            let (weak, list, shown) = (Rc::downgrade(self), list.clone(), shown.clone());
+            chip.connect_toggled(move |chip| {
+                if let Some(page) = weak.upgrade().filter(|_| chip.is_active()) {
+                    shown.set(index);
+                    page.bind_sidebar(&list, index);
+                }
+            });
+            chips.append(&chip);
+        }
+        self.bind_sidebar(&list, 0);
+        let weak = Rc::downgrade(self);
+        list.connect_row_activated(move |_, row| {
+            let Some(page) = weak.upgrade() else { return };
+            let item = page.sections[shown.get()].store.item(row.index().max(0) as u32).and_downcast::<MediaObject>();
+            if let Some(item) = item {
+                page.activate(&item.item());
+            }
+        });
+        root.append(&chips);
+        root.append(&scrolled);
+        root
+    }
+
+    fn bind_sidebar(&self, list: &gtk::ListBox, index: usize) {
+        let ctx = self.ctx.clone();
+        list.bind_model(Some(&self.sections[index].store), move |object| {
+            let item = object.downcast_ref::<MediaObject>().map(MediaObject::item).unwrap_or_default();
+            let row = list_row(&ctx, &item);
+            if !is_injected(&item.id) {
+                attach_playlist_menu(&ctx, &row, item.clone());
+            }
+            row.upcast()
+        });
+    }
+
     /// Port of the grid and list activation handlers.
     fn activate(&self, item: &MediaItem) {
         match item.kind {
@@ -708,6 +762,17 @@ fn library_file(paths: &crate::paths::Paths) -> std::path::PathBuf {
 
 fn read_library(paths: &crate::paths::Paths) -> SavedLibrary {
     std::fs::read(library_file(paths)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn saved_library_ids(saved: &SavedLibrary) -> crate::net::cache::LibraryIds {
+    let empty = Vec::new();
+    crate::net::playlists::library_ids_of(saved.get("playlists").unwrap_or(&empty), saved.get("albums").unwrap_or(&empty))
+}
+
+/// What the library held as it last loaded, for a page asking before the network answers.
+pub fn library_ids_from_disk(paths: &crate::paths::Paths) -> Option<crate::net::cache::LibraryIds> {
+    let saved = read_library(paths);
+    (!saved.is_empty()).then(|| saved_library_ids(&saved))
 }
 
 fn write_library(paths: &crate::paths::Paths, library: SavedLibrary) {
@@ -823,7 +888,7 @@ fn list_row(ctx: &Rc<UiContext>, item: &MediaItem) -> gtk::ListBoxRow {
         icon_box.append(&gtk::Image::builder().icon_name(icon).halign(gtk::Align::Center).valign(gtk::Align::Center).vexpand(true).build());
         inner.append(&icon_box);
     } else {
-        let cover = CoverImage::in_context(ctx, 56);
+        let cover = CoverImage::in_context(ctx, 40);
         cover.widget().add_css_class("song-img");
         match &item.thumb {
             Some(url) => cover.load(url),

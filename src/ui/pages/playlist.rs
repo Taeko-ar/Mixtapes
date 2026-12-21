@@ -27,7 +27,7 @@ use crate::ui::context_menu::{MenuAction, Section, SongMenuOptions, show_song_me
 use crate::ui::cover::CoverImage;
 use crate::ui::pages::track_list::{needs_metric, TrackList, SORT_ADDED, SORT_DEFAULT, SORT_VIEWS};
 use crate::ui::widgets::add_to_playlist::AddToPlaylistPopover;
-use crate::ui::widgets::track_row::{TrackRow, TrackRowHost};
+use crate::ui::widgets::track_row::{ColumnHeader, Columns, TrackRow, TrackRowHost};
 use crate::ui::{copy_to_clipboard, toast};
 
 // Sort dropdown positions. The first five come straight off the track data;
@@ -78,6 +78,7 @@ pub struct PlaylistPage {
     cover_wrapper: gtk::Box,
     cover: Rc<CoverImage>,
     details_col: gtk::Box,
+    kind_label: gtk::Label,
     name_label: gtk::Label,
     description_label: gtk::Label,
     read_more: RefCell<gtk::Label>,
@@ -98,6 +99,11 @@ pub struct PlaylistPage {
     sel_add_btn: gtk::Button,
     sel_remove_btn: gtk::Button,
     empty_label: gtk::Label,
+    column_header: ColumnHeader,
+    /// How many optional columns the list is wide enough for: 0, 1 or 2.
+    column_room: Cell<u8>,
+    /// The playlist whose added dates were asked for, so they are asked once.
+    dates_tried: RefCell<Option<String>>,
     load_more_spinner: adw::Spinner,
     track_store: gio::ListStore,
     filter_model: gtk::FilterListModel,
@@ -135,6 +141,8 @@ pub struct PlaylistPage {
     /// What the listener last chose with the star on this page. It outranks the
     /// library listing, which YouTube updates a moment after the change.
     library_choice: Cell<Option<bool>>,
+    /// A star click that came before the fetch brought what saving needs, with the choice it replaced.
+    pending_library_rate: Cell<Option<(LikeStatus, Option<bool>)>>,
     /// The card this page makes in a library kept on this device. None for lists that cannot be saved.
     library_item: RefCell<Option<MediaItem>>,
     is_album_view: Cell<bool>,
@@ -166,8 +174,11 @@ impl PlaylistPage {
         cover_wrapper.append(cover.widget());
         header_info_box.append(&cover_wrapper);
 
-        let details_col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).valign(gtk::Align::Center).hexpand(true).build();
-        let name_label = gtk::Label::builder().label("Playlist Title").css_classes(["title-1"]).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).justify(gtk::Justification::Left).halign(gtk::Align::Start).vexpand(false).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).lines(3).build();
+        let details_col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).valign(gtk::Align::End).hexpand(true).build();
+        let kind_label = gtk::Label::builder().label("Playlist").css_classes(["hero-kind"]).halign(gtk::Align::Start).build();
+        details_col.append(&kind_label);
+        let name_label = gtk::Label::builder().label("Playlist Title").css_classes(["hero-title"]).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).justify(gtk::Justification::Left).halign(gtk::Align::Start).vexpand(false).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).lines(2).build();
+        crate::ui::size_hero_title(&name_label);
         details_col.append(&name_label);
         let description_label = gtk::Label::builder().css_classes(["body"]).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).justify(gtk::Justification::Left).halign(gtk::Align::Start).vexpand(false).hexpand(true).build();
         let read_more = read_more_label("Read more");
@@ -181,43 +192,45 @@ impl PlaylistPage {
         let stats_label = gtk::Label::builder().css_classes(["caption"]).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).justify(gtk::Justification::Left).halign(gtk::Align::Start).hexpand(true).build();
         details_col.append(&stats_label);
 
-        let actions_box = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(12).build();
-        let play_btn = gtk::Button::builder().label("Play").css_classes(["suggested-action", "pill"]).build();
+        // -- action row: play, shuffle, save, more, then sorting on the right --
+        let actions_box = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(24).css_classes(["hero-actions"]).build();
+        let play_btn = gtk::Button::builder().icon_name("media-playback-start-symbolic").css_classes(["suggested-action", "circular", "hero-play"]).valign(gtk::Align::Center).tooltip_text("Play").build();
+        play_btn.set_size_request(56, 56);
         actions_box.append(&play_btn);
-        let shuffle_btn = gtk::Button::builder().icon_name("media-playlist-shuffle-symbolic").css_classes(["circular"]).valign(gtk::Align::Center).halign(gtk::Align::Center).build();
+        let shuffle_btn = gtk::Button::builder().icon_name("media-playlist-shuffle-symbolic").css_classes(["flat", "circular", "hero-icon"]).valign(gtk::Align::Center).halign(gtk::Align::Center).tooltip_text("Shuffle").build();
         shuffle_btn.set_size_request(48, 48);
         actions_box.append(&shuffle_btn);
         // Add to Library, a button of its own beside shuffle like in YouTube Music. Shown once the page knows it can be saved.
-        let library_btn = gtk::Button::builder().icon_name("non-starred-symbolic").css_classes(["circular"]).valign(gtk::Align::Center).halign(gtk::Align::Center).tooltip_text("Add to Library").visible(false).build();
+        let library_btn = gtk::Button::builder().icon_name("non-starred-symbolic").css_classes(["flat", "circular", "hero-icon"]).valign(gtk::Align::Center).halign(gtk::Align::Center).tooltip_text("Add to Library").visible(false).build();
         library_btn.set_size_request(48, 48);
         actions_box.append(&library_btn);
-        let more_btn = gtk::MenuButton::builder().icon_name("view-more-symbolic").css_classes(["circular"]).tooltip_text("More Options").build();
+        let more_btn = gtk::MenuButton::builder().icon_name("view-more-symbolic").css_classes(["flat", "circular", "hero-icon"]).valign(gtk::Align::Center).tooltip_text("More Options").build();
         more_btn.set_size_request(48, 48);
         let more_menu = gio::Menu::new();
         more_btn.set_menu_model(Some(&more_menu));
         actions_box.append(&more_btn);
-        details_col.append(&actions_box);
         header_info_box.append(&details_col);
         header_container.append(&header_info_box);
+        header_container.append(&actions_box);
 
-        // -- sort row ----------------------------------------------------
+        // -- sort controls, at the end of the action row on desktop --------
         let sort_dropdown = gtk::DropDown::from_strings(&SORT_LABELS);
         sort_dropdown.set_valign(gtk::Align::Center);
-        sort_dropdown.add_css_class("pill");
+        sort_dropdown.add_css_class("flat");
         sort_dropdown.add_css_class("sort-dropdown");
-        let sort_dir_btn = gtk::Button::builder().icon_name("view-sort-ascending-symbolic").css_classes(["flat", "circular"]).tooltip_text("Toggle sort direction").build();
-        let sort_row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).margin_top(12).css_classes(["playlist-sort-row"]).visible(false).build();
-        sort_row.append(&sort_dropdown);
-        sort_row.append(&sort_dir_btn);
-        let select_btn = gtk::ToggleButton::builder().icon_name("selection-mode-symbolic").css_classes(["flat", "circular"]).tooltip_text("Select multiple songs").build();
+        let sort_dir_btn = gtk::Button::builder().icon_name("view-sort-ascending-symbolic").css_classes(["flat", "circular"]).valign(gtk::Align::Center).tooltip_text("Toggle sort direction").build();
+        let sort_row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).hexpand(true).css_classes(["playlist-sort-row"]).visible(false).build();
+        let select_btn = gtk::ToggleButton::builder().icon_name("selection-mode-symbolic").css_classes(["flat", "circular"]).valign(gtk::Align::Center).tooltip_text("Select multiple songs").build();
         let spacer = gtk::Box::builder().hexpand(true).build();
-        // Small inline spinner just left of the multi-select button while tracks load.
+        // Small inline spinner just left of the sort controls while tracks load.
         let content_spinner = adw::Spinner::builder().valign(gtk::Align::Center).margin_end(4).visible(false).build();
         content_spinner.set_size_request(18, 18);
         sort_row.append(&spacer);
         sort_row.append(&content_spinner);
+        sort_row.append(&sort_dropdown);
+        sort_row.append(&sort_dir_btn);
         sort_row.append(&select_btn);
-        header_container.append(&sort_row);
+        actions_box.append(&sort_row);
 
         // -- selection bar -----------------------------------------------
         let selection_bar = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).margin_top(8).margin_bottom(4).visible(false).build();
@@ -239,6 +252,11 @@ impl PlaylistPage {
         let sel_cancel_btn = gtk::Button::builder().icon_name("window-close-symbolic").css_classes(["flat"]).tooltip_text("Cancel selection").build();
         selection_bar.append(&sel_cancel_btn);
         header_container.append(&selection_bar);
+
+        let column_header = ColumnHeader::new();
+        column_header.widget().set_margin_top(16);
+        column_header.set_columns(Columns::default());
+        header_container.append(column_header.widget());
 
         let empty_label = gtk::Label::builder().label("This playlist has no songs").css_classes(["dim-label"]).margin_top(24).halign(gtk::Align::Center).visible(false).build();
         header_container.append(&empty_label);
@@ -266,7 +284,7 @@ impl PlaylistPage {
         let scrolled = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic).vexpand(true).build();
 
         crate::ui::suppress_hover_while_scrolling(&scrolled);
-        let clamp = adw::ClampScrollable::builder().maximum_size(1024).tightening_threshold(600).child(&songs_list).build();
+        let clamp = adw::ClampScrollable::builder().maximum_size(1600).tightening_threshold(600).child(&songs_list).build();
         scrolled.set_child(Some(&clamp));
         let main_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         main_box.append(&scrolled);
@@ -292,6 +310,7 @@ impl PlaylistPage {
             cover_wrapper,
             cover,
             details_col,
+            kind_label,
             name_label,
             description_label,
             read_more: RefCell::new(read_more),
@@ -312,6 +331,9 @@ impl PlaylistPage {
             sel_add_btn,
             sel_remove_btn,
             empty_label,
+            column_header,
+            column_room: Cell::new(0),
+            dates_tried: RefCell::new(None),
             load_more_spinner,
             track_store,
             filter_model,
@@ -343,6 +365,7 @@ impl PlaylistPage {
             header_says_saved: Cell::new(false),
             library_choice: Cell::new(None),
             library_item: RefCell::new(None),
+            pending_library_rate: Cell::new(None),
             is_album_view: Cell::new(false),
             is_previewing_cover: Cell::new(false),
             more_menu_dirty: Cell::new(true),
@@ -391,6 +414,18 @@ impl PlaylistPage {
             page.stack.connect_unmap(move |_| {
                 if let Some(p) = weak.upgrade() {
                     p.emit_title("");
+                }
+            });
+            // The viewport width decides which optional columns fit. The page
+            // size changes on every resize; no tick callback needed.
+            let weak = Rc::downgrade(&page);
+            scrolled.hadjustment().connect_page_size_notify(move |adj| {
+                let Some(p) = weak.upgrade() else { return };
+                let width = adj.page_size().min(1600.0);
+                let room = if width >= 920.0 { 2 } else if width >= 660.0 { 1 } else { 0 };
+                if width > 1.0 && room != p.column_room.get() {
+                    p.column_room.set(room);
+                    p.sync_columns();
                 }
             });
             let weak = Rc::downgrade(&page);
@@ -722,11 +757,14 @@ impl PlaylistPage {
         if self.playlist_id.borrow().as_deref() != Some(playlist_id) {
             self.playlist_id.replace(Some(playlist_id.to_owned()));
             self.audio_playlist_id.replace(None);
+            self.pending_library_rate.set(None);
             self.title_text.replace(String::new());
             self.current_limit.set(INITIAL_LIMIT);
             self.emit_title("");
             self.tracks.borrow_mut().clear();
             self.is_previewing_cover.set(false);
+            self.header_says_saved.set(false);
+            self.library_choice.set(None);
             self.clear_track_store();
         }
 
@@ -760,6 +798,11 @@ impl PlaylistPage {
                 None => self.cover.clear(),
             }
             self.stack.set_visible_child_name("content");
+            // An album is nobody's own, so the star needs no fetch to know it belongs here.
+            if Self::is_album_id(playlist_id) {
+                self.is_saved_to_library.set(self.saved_in_library(playlist_id, false));
+                self.sync_library_button(false);
+            }
             // Optimistic render from the disk cache while the fresh fetch runs.
             // The delayed fetch only applies when rows are showing, so the
             // cache read decides the schedule once it lands.
@@ -880,6 +923,7 @@ impl PlaylistPage {
             self.privacy_text.replace(Some(privacy.clone()));
         }
         self.is_album_view.set(is_album);
+        self.sync_kind();
         self.sort_row.set_visible(n > 0 && !is_album);
         // Ownership is in the cached header too, so the menu offers Edit and
         // Delete right away rather than only once the live fetch lands.
@@ -889,6 +933,7 @@ impl PlaylistPage {
         // The star too: the page from disk is on screen seconds before the live one.
         self.is_saved_to_library.set(self.saved_in_library(&pid, owned));
         self.refresh_more_menu(owned);
+        self.flush_pending_library_rate();
         self.set_description(&cached.meta.description);
         if let Some(url) = thumbnails.last() {
             if self.cover.url().as_deref() != Some(url.as_str()) {
@@ -1236,6 +1281,7 @@ impl PlaylistPage {
         let pid = self.playlist_id.borrow().clone().unwrap_or_default();
         let is_album = pid.starts_with("MPRE") || pid.starts_with("OLAK") || pid.starts_with("FEmusic_library_privately_owned");
         self.is_album_view.set(is_album);
+        self.sync_kind();
         let has_tracks = !tracks.is_empty();
         self.empty_label.set_visible(!has_tracks);
         self.sort_row.set_visible(has_tracks && !is_album);
@@ -1246,6 +1292,7 @@ impl PlaylistPage {
         self.is_editable.set(editable);
         self.is_saved_to_library.set(self.saved_in_library(&pid, is_owned));
         self.refresh_more_menu(editable);
+        self.flush_pending_library_rate();
 
         if let Some(url) = thumbnails.last().filter(|_| !append) {
             if self.cover.url().as_deref() != Some(url.as_str()) {
@@ -1301,6 +1348,94 @@ impl PlaylistPage {
         if self.tracks.borrow().fully_rendered() {
             self.is_fully_fetched.set(true);
         }
+        self.fetch_added_dates();
+    }
+
+    /// "Playlist", "Album" or "Podcast" above the title, and the columns that follow from it.
+    fn sync_kind(&self) {
+        let pid = self.playlist_id().unwrap_or_default();
+        let kind = if self.is_album_view.get() {
+            "Album"
+        } else if playlists::is_podcast(&pid) {
+            "Podcast"
+        } else {
+            "Playlist"
+        };
+        self.kind_label.set_label(kind);
+        self.sync_columns();
+    }
+
+    /// Album gets the first free slot, the date the second. Albums have no
+    /// album column and no dates; a phone shows neither.
+    fn columns(&self) -> Columns {
+        let room = if self.compact.get() { 0 } else { self.column_room.get() };
+        let album = !self.is_album_view.get();
+        let dates = album && self.tracks.borrow().has_metric(SORT_ADDED);
+        Columns {
+            album: album && room >= 1,
+            date: dates && room >= 2,
+        }
+    }
+
+    fn sync_columns(&self) {
+        let columns = self.columns();
+        self.column_header.set_columns(columns);
+        self.column_header.widget().set_visible(!self.compact.get());
+        let list = self.tracks.borrow();
+        for row in self.live_rows() {
+            if let Some(vid) = row.video_id() {
+                row.apply_columns(columns, list.metric_value(SORT_ADDED, &vid));
+            }
+        }
+    }
+
+    /// The Date added column reads the same numbers as the "Recently added"
+    /// sort, so they are fetched once when the page opens and the sort reuses them.
+    fn fetch_added_dates(self: &Rc<Self>) {
+        let Some(pid) = self.playlist_id() else { return };
+        let skip = self.is_album_view.get()
+            || Self::is_virtual(&pid)
+            || pid.starts_with("RD")
+            || crate::local_library::is_local(&pid)
+            || !self.ctx.online.is_online()
+            || self.tracks.borrow().has_metric(SORT_ADDED)
+            || self.dates_tried.borrow().as_deref() == Some(pid.as_str());
+        if skip {
+            return;
+        }
+        self.dates_tried.replace(Some(pid.clone()));
+        let handle = self.spawn_metric(pid.clone(), SORT_ADDED);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let metric = handle.await.unwrap_or_default();
+            let Some(page) = weak.upgrade() else { return };
+            if metric.is_empty() || page.playlist_id().as_deref() != Some(pid.as_str()) || page.tracks.borrow().has_metric(SORT_ADDED) {
+                return;
+            }
+            page.tracks.borrow_mut().set_metric(SORT_ADDED, metric);
+            page.sync_columns();
+        });
+    }
+
+    /// Views or added dates for a playlist, from the shared cache when it has them.
+    fn spawn_metric(&self, pid: String, sort_type: u32) -> tokio::task::JoinHandle<SortMetric> {
+        let api = self.ctx.net.client().api();
+        let http = self.ctx.net.client().http().clone();
+        let auth = self.ctx.net.client().media_auth();
+        let caches = self.ctx.net.caches().clone();
+        self.ctx.net.spawn(async move {
+            let browse_id = if pid.starts_with("VL") { pid.clone() } else { format!("VL{pid}") };
+            let kind = if sort_type == SORT_VIEWS { "views" } else { "added" };
+            if let Some(cached) = caches.sort_metric(kind, &browse_id) {
+                return cached;
+            }
+            let metric = if sort_type == SORT_VIEWS { playlists::playlist_view_counts(&http, auth.as_ref(), &pid).await } else { playlists::playlist_added_dates(&api, &pid).await };
+            let metric = metric.unwrap_or_default();
+            if !metric.is_empty() {
+                caches.set_sort_metric(kind, &browse_id, metric.clone());
+            }
+            metric
+        })
     }
 
     fn set_description(&self, description: &str) {
@@ -1681,12 +1816,23 @@ impl PlaylistPage {
             return;
         }
         let pid = self.playlist_id();
+        // Playing from this list already: jump within the queue. Songs added since the queue was built join it first.
         if pid.is_some() && self.ctx.player.queue_source_id() == pid {
-            let queue = self.ctx.player.queue_tracks();
-            if let Some(i) = queue.iter().position(|t| t.video_id.0 == video_id) {
-                self.ctx.player.play_queue_index(i);
+            let find = || self.ctx.player.queue_tracks().iter().position(|t| t.video_id.0 == video_id);
+            if find().is_none() {
+                let page_cover = self.page_cover_url();
+                let source: Vec<Track> = self.offline_filter_queue(self.best_queue()).into_iter().map(|mut t| {
+                    if t.thumb.is_none() {
+                        t.thumb = page_cover.clone();
+                    }
+                    t
+                }).collect();
+                self.ctx.player.add_missing_to_queue(&source);
             }
-            return;
+            if let Some(i) = find() {
+                self.ctx.player.play_queue_index(i);
+                return;
+            }
         }
         let page_cover = self.page_cover_url();
         let mut start_index = None;
@@ -1763,21 +1909,41 @@ impl PlaylistPage {
         self.sync_library_button(is_owned);
     }
 
+    fn is_album_id(pid: &str) -> bool {
+        pid.starts_with("MPRE") || pid.starts_with("OLAK")
+    }
+
     /// The library button: an empty star on a list that can be saved, a full one once it is, like Subscribe on an artist.
     /// Hidden on your own lists, on lists made here and where there is nothing to save to.
     fn sync_library_button(&self, is_owned: bool) {
         let pid = self.playlist_id.borrow().clone().unwrap_or_default();
         // The account takes any list YouTube serves. Without one, the card kept on this device is what gets saved.
-        let savable = if self.ctx.net.client().is_authenticated() { !pid.is_empty() && !Self::is_virtual(&pid) && pid != "LM" } else { self.library_item.borrow().is_some() };
+        let savable = if self.ctx.net.client().is_authenticated() { !pid.is_empty() && !Self::is_virtual(&pid) && pid != "LM" } else { self.library_item.borrow().is_some() || Self::is_album_id(&pid) };
         let saved = self.is_saved_to_library.get();
         self.library_btn.set_visible(!is_owned && !crate::local_library::is_local(&pid) && savable);
+        // A click ahead of the fetch waits for it, so the star is ready at once.
+        self.library_btn.set_sensitive(true);
         self.library_btn.set_icon_name(if saved { "starred-symbolic" } else { "non-starred-symbolic" });
         self.library_btn.set_tooltip_text(Some(if saved { "Remove from Library" } else { "Add to Library" }));
         // The accent the artist page's star takes once subscribed.
-        if saved {
-            self.library_btn.add_css_class("liked-button");
-        } else {
-            self.library_btn.remove_css_class("liked-button");
+        if self.library_btn.has_css_class("liked-button") != saved {
+            // Without the fade the button runs from the last page's state, so the tint shows with the page (#158).
+            self.library_btn.add_css_class("no-transition");
+            if saved {
+                self.library_btn.add_css_class("liked-button");
+            } else {
+                self.library_btn.remove_css_class("liked-button");
+            }
+            // The style settles in the frame after the change, so the fade comes back a frame later.
+            let ticks = Cell::new(0);
+            self.library_btn.add_tick_callback(move |btn, _| {
+                ticks.set(ticks.get() + 1);
+                if ticks.get() < 2 {
+                    return glib::ControlFlow::Continue;
+                }
+                btn.remove_css_class("no-transition");
+                glib::ControlFlow::Break
+            });
         }
     }
 
@@ -1897,7 +2063,11 @@ impl PlaylistPage {
             Some(ids) => ids.contains(check_id),
             None => {
                 self.warm_library_ids();
-                false
+                // The library as it last loaded answers at once, and the fetch corrects it (#158).
+                let Some(ids) = crate::ui::pages::library::library_ids_from_disk(&self.ctx.paths) else { return false };
+                let found = ids.contains(check_id);
+                self.ctx.net.caches().set_library_ids(ids);
+                found
             }
         }
     }
@@ -1933,6 +2103,16 @@ impl PlaylistPage {
             return;
         }
         let saving = rating == LikeStatus::Like;
+        // Saving needs what the fetch brings: the album's audio playlist, or its card here. Show the choice now, send it then.
+        let waiting = if self.ctx.net.client().is_authenticated() { pid.starts_with("MPRE") } else { self.library_item.borrow().is_none() };
+        if waiting {
+            let chosen_before = self.pending_library_rate.get().map_or_else(|| self.library_choice.get(), |(_, before)| before);
+            self.pending_library_rate.set(Some((rating, chosen_before)));
+            self.library_choice.set(Some(saving));
+            self.is_saved_to_library.set(saving);
+            self.refresh_more_menu(self.is_owned.get());
+            return;
+        }
         // Without an account the card is kept on this device.
         if !self.ctx.net.client().is_authenticated() {
             let Some(item) = self.library_item.borrow().clone() else { return };
@@ -1974,6 +2154,20 @@ impl PlaylistPage {
                 Err(_) => {}
             }
         });
+    }
+
+    /// Sends a star click made before the fetch landed, unless the list is already where the click asked.
+    fn flush_pending_library_rate(self: &Rc<Self>) {
+        let Some((rating, chosen_before)) = self.pending_library_rate.take() else { return };
+        let pid = self.playlist_id().unwrap_or_default();
+        self.library_choice.set(chosen_before);
+        let saved = self.saved_in_library(&pid, self.is_owned.get());
+        self.is_saved_to_library.set(saved);
+        if saved == (rating == LikeStatus::Like) {
+            self.refresh_more_menu(self.is_owned.get());
+            return;
+        }
+        self.rate_library(rating);
     }
 
     // -- multi-select -----------------------------------------------------
@@ -2166,6 +2360,8 @@ impl PlaylistPage {
 
     fn drop_sort_metrics(&self, playlist_id: &str) {
         self.tracks.borrow_mut().drop_metrics();
+        self.dates_tried.replace(None);
+        self.sync_columns();
         let browse_id = if playlist_id.starts_with("VL") { playlist_id.to_owned() } else { format!("VL{playlist_id}") };
         self.ctx.net.caches().drop_sort_metrics(&browse_id);
     }
@@ -2183,24 +2379,7 @@ impl PlaylistPage {
         }
         self.content_spinner.set_visible(true);
         self.sort_dropdown.set_sensitive(false);
-        let api = self.ctx.net.client().api();
-        let http = self.ctx.net.client().http().clone();
-        let auth = self.ctx.net.client().media_auth();
-        let caches = self.ctx.net.caches().clone();
-        let pid_c = pid.clone();
-        let handle = self.ctx.net.spawn(async move {
-            let browse_id = if pid_c.starts_with("VL") { pid_c.clone() } else { format!("VL{pid_c}") };
-            let kind = if sort_type == SORT_VIEWS { "views" } else { "added" };
-            if let Some(cached) = caches.sort_metric(kind, &browse_id) {
-                return cached;
-            }
-            let metric = if sort_type == SORT_VIEWS { playlists::playlist_view_counts(&http, auth.as_ref(), &pid_c).await } else { playlists::playlist_added_dates(&api, &pid_c).await };
-            let metric = metric.unwrap_or_default();
-            if !metric.is_empty() {
-                caches.set_sort_metric(kind, &browse_id, metric.clone());
-            }
-            metric
-        });
+        let handle = self.spawn_metric(pid.clone(), sort_type);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let Some(page) = weak.upgrade() else { return };
@@ -2215,6 +2394,7 @@ impl PlaylistPage {
                 return;
             }
             page.tracks.borrow_mut().set_metric(sort_type, metric.clone());
+            page.sync_columns();
             page.reorder_playlist(sort_type);
             page.warn_partial_sort_metric(sort_type, &metric);
         });
@@ -2763,6 +2943,17 @@ impl PlaylistPage {
 
     pub fn set_compact_mode(&self, compact: bool) {
         self.compact.set(compact);
+        // Sorting needs its own row on a phone; on desktop it ends the action row.
+        if let Some(parent) = self.sort_row.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&self.sort_row);
+        }
+        if compact {
+            self.header_container.insert_child_after(&self.sort_row, Some(&self.actions_box));
+        } else {
+            self.actions_box.append(&self.sort_row);
+        }
+        self.sort_row.set_margin_top(if compact { 12 } else { 0 });
+        self.sync_columns();
         if compact {
             self.stack.add_css_class("compact");
             self.header_info_box.set_orientation(gtk::Orientation::Vertical);
@@ -2776,6 +2967,7 @@ impl PlaylistPage {
             self.meta_label.set_halign(gtk::Align::Center);
             self.stats_label.set_halign(gtk::Align::Center);
             self.actions_box.set_halign(gtk::Align::Center);
+            self.kind_label.set_halign(gtk::Align::Center);
         } else {
             self.stack.remove_css_class("compact");
             self.header_info_box.set_orientation(gtk::Orientation::Horizontal);
@@ -2788,12 +2980,21 @@ impl PlaylistPage {
             self.description_label.set_justify(gtk::Justification::Left);
             self.meta_label.set_halign(gtk::Align::Start);
             self.stats_label.set_halign(gtk::Align::Start);
-            self.actions_box.set_halign(gtk::Align::Start);
+            self.actions_box.set_halign(gtk::Align::Fill);
+            self.kind_label.set_halign(gtk::Align::Start);
         }
     }
 }
 
 impl TrackRowHost for PlaylistPage {
+    fn columns(&self) -> Columns {
+        PlaylistPage::columns(self)
+    }
+
+    fn added_at(&self, video_id: &str) -> Option<i64> {
+        self.tracks.borrow().metric_value(SORT_ADDED, video_id)
+    }
+
     fn multi_select(&self) -> bool {
         self.multi_select.get()
     }

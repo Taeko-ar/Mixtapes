@@ -28,8 +28,8 @@ const USER_AGENT: &str = "Mixtapes (https://pocoguy.com/#!/mixtapes)";
 
 /// Last.fm never takes a track under 30 seconds.
 const MIN_TRACK_LENGTH: f64 = 30.0;
-/// Submit once half the track or 4 minutes has played, whichever is first.
-const SCROBBLE_CAP_SECONDS: f64 = 240.0;
+/// Submit once half the track or 30 seconds has played, whichever is first.
+const SCROBBLE_CAP_SECONDS: f64 = 30.0;
 /// Streams that never report a length fall back to a flat threshold.
 const UNKNOWN_DURATION_THRESHOLD: f64 = 120.0;
 /// Cap on the offline backlog per service.
@@ -953,23 +953,23 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_half_the_track_capped_at_four_minutes() {
-        assert_eq!(threshold(200.0), 100.0);
-        assert_eq!(threshold(1000.0), 240.0);
+    fn threshold_is_half_the_track_capped_at_thirty_seconds() {
+        assert_eq!(threshold(40.0), 20.0);
+        assert_eq!(threshold(1000.0), 30.0);
         assert_eq!(threshold(0.0), 120.0);
     }
 
     #[test]
-    fn a_play_scrobbles_once_after_half_the_track() {
+    fn a_play_scrobbles_once_after_thirty_seconds() {
         let start = Instant::now();
         let mut cur = current(100.0);
         let first = tick(&mut cur, 100.0, true, start);
         assert!(first.now_playing.is_some(), "the first playing tick announces the track");
         assert!(first.scrobble.is_none());
-        assert!(tick(&mut cur, 100.0, true, start + Duration::from_secs(49)).scrobble.is_none());
-        let due = tick(&mut cur, 100.0, true, start + Duration::from_secs(50));
+        assert!(tick(&mut cur, 100.0, true, start + Duration::from_secs(29)).scrobble.is_none());
+        let due = tick(&mut cur, 100.0, true, start + Duration::from_secs(30));
         assert_eq!(due.scrobble.as_ref().map(|e| e.track.as_str()), Some("Song"));
-        assert!(tick(&mut cur, 100.0, true, start + Duration::from_secs(60)).scrobble.is_none(), "once per play");
+        assert!(tick(&mut cur, 100.0, true, start + Duration::from_secs(40)).scrobble.is_none(), "once per play");
     }
 
     #[test]
@@ -977,12 +977,12 @@ mod tests {
         let start = Instant::now();
         let mut cur = current(100.0);
         tick(&mut cur, 100.0, true, start);
-        tick(&mut cur, 100.0, false, start + Duration::from_secs(30));
-        // Ten minutes paused, then playing again: 30 s listened so far.
-        let resumed = start + Duration::from_secs(630);
+        tick(&mut cur, 100.0, false, start + Duration::from_secs(20));
+        // Ten minutes paused, then playing again: 20 s listened so far.
+        let resumed = start + Duration::from_secs(620);
         assert!(tick(&mut cur, 100.0, true, resumed).scrobble.is_none());
-        assert!(tick(&mut cur, 100.0, true, resumed + Duration::from_secs(19)).scrobble.is_none());
-        assert!(tick(&mut cur, 100.0, true, resumed + Duration::from_secs(20)).scrobble.is_some());
+        assert!(tick(&mut cur, 100.0, true, resumed + Duration::from_secs(9)).scrobble.is_none());
+        assert!(tick(&mut cur, 100.0, true, resumed + Duration::from_secs(10)).scrobble.is_some());
     }
 
     #[test]
@@ -995,13 +995,13 @@ mod tests {
     }
 
     #[test]
-    fn a_late_duration_raises_the_threshold() {
+    fn a_late_duration_replaces_the_flat_threshold() {
         let start = Instant::now();
         let mut cur = current(0.0);
         tick(&mut cur, 0.0, true, start);
-        // The pipeline reports 400 s, so half is 200 s and not the flat 120 s.
-        assert!(tick(&mut cur, 400.0, true, start + Duration::from_secs(150)).scrobble.is_none());
-        assert!(tick(&mut cur, 400.0, true, start + Duration::from_secs(200)).scrobble.is_some());
+        // The pipeline reports 400 s, so the cap of 30 s applies and not the flat 120 s.
+        assert!(tick(&mut cur, 400.0, true, start + Duration::from_secs(20)).scrobble.is_none());
+        assert!(tick(&mut cur, 400.0, true, start + Duration::from_secs(30)).scrobble.is_some());
     }
 
     #[test]

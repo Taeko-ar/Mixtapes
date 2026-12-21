@@ -209,6 +209,10 @@ impl TrackList {
         self.metrics.get(&sort_type).cloned().unwrap_or_default()
     }
 
+    pub fn metric_value(&self, sort_type: u32, video_id: &str) -> Option<i64> {
+        self.metrics.get(&sort_type)?.get(video_id).copied()
+    }
+
     pub fn has_metric(&self, sort_type: u32) -> bool {
         self.metrics.contains_key(&sort_type)
     }
